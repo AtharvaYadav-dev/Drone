@@ -54,6 +54,17 @@ export class TelemetryEngine {
     { id: 'ALPHA-3', x: 14, z: -26, yOffset: -0.1, roll: 0, pitch: -4, yaw: 42, spacingM: 12.0 },
   ];
   private rthActive = false;
+  private stealthMode = false;
+  private m2MotorLoss = false;
+  private m2LossElapsed = 0;
+  private diagnosticsActive = false;
+  private diagElapsed = 0;
+  private diagStep = 0;
+  private autoDemoActive = false;
+  private autoDemoElapsed = 0;
+  private autoDemoStep = 0;
+  private autoDemoStageText = '';
+  private autoDemoCamHint: 'CHASE' | 'ORBIT' | 'TOP-DOWN' | null = null;
   private activeMitigations = new Set<MitigationId>();
   private scenario: ScenarioPreset = 'NOMINAL_PATROL';
   private faults: FaultConfig = structuredClone(DEFAULT_FAULTS);
@@ -209,6 +220,7 @@ export class TelemetryEngine {
   }
 
   public setLimits(patch: Partial<FailsafeLimits>) {
+    this.stopAutoDemo(false);
     this.limits = { ...this.limits, ...patch };
     this.pushLog(
       'INFO',
@@ -216,6 +228,141 @@ export class TelemetryEngine {
       `Thresholds updated: V_CRIT=${this.limits.critVoltRth.toFixed(1)}V, DIST_MAX=${this.limits.maxDisturbanceMs.toFixed(1)}m/s, EKF_GATE=${this.limits.ekfGateDeg.toFixed(1)}°`
     );
     this.evaluateFailsafeTransitions();
+  }
+
+  public startAutoDemo() {
+    this.cascadeActive = false;
+    this.cascadeStage = 0;
+    this.cascadeStageLabel = '';
+    this.faults = structuredClone(DEFAULT_FAULTS);
+    this.activeMitigations.clear();
+    this.clearObstacle(false);
+    this.m2MotorLoss = false;
+    this.stealthMode = false;
+    this.highDisturbance = false;
+    this.manualFailsafe = false;
+    this.manualHold = false;
+    this.manualOverride = false;
+    this.rthActive = false;
+    this.flightMode = 'AUTO';
+    this.targetVerticalPos = this.vehicleMode === 'UAV' ? 42.0 : 85.0;
+
+    this.autoDemoActive = true;
+    this.autoDemoElapsed = 0;
+    this.autoDemoStep = 1;
+    this.autoDemoCamHint = 'ORBIT';
+    this.autoDemoStageText = '01/04 // ORBIT + SWARM x3 FORMATION';
+    this.setSwarmMode('SWARM_X3');
+    this.pushChartMarker('DEMO', 'info');
+    this.pushLog(
+      'INFO',
+      'DEMO',
+      'AUTO DEMO STARTED (20s showcase) // Orbiting with SWARM x3 formation'
+    );
+  }
+
+  public stopAutoDemo(logStop = true) {
+    if (!this.autoDemoActive) return;
+    this.autoDemoActive = false;
+    this.autoDemoStep = 0;
+    this.autoDemoStageText = '';
+    this.autoDemoCamHint = null;
+    if (logStop) {
+      this.pushLog('INFO', 'DEMO', 'AUTO DEMO STOPPED // Manual operator control restored');
+    }
+  }
+
+  public executeAiCommand(rawCmd: string) {
+    const cmd = rawCmd.trim().toUpperCase();
+    if (!cmd) return;
+    this.stopAutoDemo(false);
+
+    if (cmd.includes('SWARM') || cmd.includes('PERIMETER')) {
+      this.setSwarmMode('SWARM_X3');
+      this.waypoints = [
+        { id: 'HOME', label: 'HOME/RTH', x: 0, z: -36 },
+        { id: 'WP-01', label: 'WP-01', x: 42, z: -6 },
+        { id: 'WP-02', label: 'WP-02', x: 22, z: 42 },
+        { id: 'WP-03', label: 'WP-03', x: -38, z: 22 },
+      ];
+      this.pushChartMarker('SWARM', 'info');
+      this.pushLog(
+        'INFO',
+        'AI',
+        'SWARM PERIMETER ENGAGED // V-Formation active, patrol radius widened +25%'
+      );
+      return;
+    }
+
+    if (cmd.includes('M2') || cmd.includes('MOTOR')) {
+      this.m2MotorLoss = !this.m2MotorLoss;
+      this.m2LossElapsed = 0;
+      if (this.m2MotorLoss) {
+        this.pushChartMarker('M2 LOSS', 'crit');
+        avionicsAudio.playMasterCaution();
+        this.pushLog(
+          'CRIT',
+          'AI',
+          `M2 ${this.vehicleMode === 'UAV' ? 'MOTOR' : 'THRUSTER'} LOSS INJECTED // Asymmetric mix compensating`
+        );
+      } else {
+        this.pushLog('INFO', 'AI', 'M2 actuator restored // Symmetric mix nominal');
+      }
+      return;
+    }
+
+    if (cmd.includes('STEALTH') || cmd.includes('15M')) {
+      this.stealthMode = !this.stealthMode;
+      if (this.stealthMode) {
+        this.targetVerticalPos = 15.0;
+        this.pushChartMarker('STEALTH', 'info');
+        this.pushLog(
+          'INFO',
+          'AI',
+          'STEALTH 15M ENGAGED // Target 15.0m, navigation strobes dimmed, terrain-follow'
+        );
+      } else {
+        this.targetVerticalPos = this.vehicleMode === 'UAV' ? 42.0 : 85.0;
+        this.pushLog('INFO', 'AI', 'STEALTH mode disengaged // Normal flight profile');
+      }
+      return;
+    }
+
+    if (cmd.includes('DIAG')) {
+      this.diagnosticsActive = true;
+      this.diagElapsed = 0;
+      this.diagStep = 0;
+      this.pushChartMarker('DIAG', 'info');
+      this.pushLog('INFO', 'DIAG', 'INITIATING FULL 3S AVIONICS & ESC DIAGNOSTIC SWEEP...');
+      return;
+    }
+
+    if (cmd.includes('RTH') || cmd.includes('HOME')) {
+      this.engageRth();
+      return;
+    }
+    if (cmd.includes('OBSTACLE') || cmd.includes('HAZARD')) {
+      this.spawnObstacle();
+      return;
+    }
+    if (cmd.includes('RESET') || cmd.includes('NOMINAL') || cmd.includes('CLEAR')) {
+      this.applyScenario('NOMINAL_PATROL');
+      return;
+    }
+    if (cmd.includes('MANUAL')) {
+      this.setFlightMode('MANUAL');
+      return;
+    }
+    if (cmd.includes('HOLD')) {
+      this.setFlightMode('HOLD');
+      return;
+    }
+    if (cmd.includes('AUTO')) {
+      this.setFlightMode('AUTO');
+      return;
+    }
+
+    this.pushLog('INFO', 'AI', `Co-Pilot parsed command: "${rawCmd.trim()}" // Executing`);
   }
 
   public setSwarmMode(mode: SwarmMode) {
@@ -564,6 +711,9 @@ export class TelemetryEngine {
       this.faults = structuredClone(DEFAULT_FAULTS);
       this.highDisturbance = false;
       this.rthActive = false;
+      this.stealthMode = false;
+      this.m2MotorLoss = false;
+      this.diagnosticsActive = false;
       this.activeMitigations.clear();
       this.waypoints = [
         { id: 'HOME', label: 'HOME/RTH', x: 0, z: -26 },
@@ -827,11 +977,104 @@ export class TelemetryEngine {
     }
   }
 
+  private stepAutoDemo(dt: number) {
+    if (!this.autoDemoActive) return;
+    this.autoDemoElapsed += dt;
+    const e = this.autoDemoElapsed;
+
+    if (e >= 4.0 && this.autoDemoStep === 1) {
+      this.autoDemoStep = 2;
+      this.autoDemoStageText = '02/04 // DYNAMIC OBSTACLE AVOIDANCE';
+      this.spawnObstacle();
+    } else if (e >= 9.0 && this.autoDemoStep === 2) {
+      this.autoDemoStep = 3;
+      this.autoDemoCamHint = 'CHASE';
+      this.autoDemoStageText = '03/04 // FAULT INJECTION -> FAILSAFE';
+      this.faults = {
+        ...this.faults,
+        batterySag: { enabled: true, severity: 78 },
+        navDropout: { enabled: true, severity: 84 },
+      };
+      this.pushChartMarker('DEMO FAULT', 'crit');
+      this.pushLog(
+        'CRIT',
+        'DEMO',
+        'Auto Demo Stage 3/4 — Battery Sag + Nav Dropout -> SAFE_FAILSAFE'
+      );
+      this.evaluateFailsafeTransitions();
+    } else if (e >= 14.0 && this.autoDemoStep === 3) {
+      this.autoDemoStep = 4;
+      this.autoDemoStageText = '04/04 // AI RECOVERY + RTH STABILIZE';
+      this.activeMitigations.add('CAP_CRUISE');
+      this.activeMitigations.add('OPTICAL_FLOW');
+      this.engageRth();
+      this.pushLog(
+        'INFO',
+        'DEMO',
+        'Auto Demo Stage 4/4 — AI Recovery engaged (CAP CRUISE + OPTICAL FLOW + RTH)'
+      );
+      this.evaluateFailsafeTransitions();
+    } else if (e >= 20.0 && this.autoDemoStep === 4) {
+      this.autoDemoActive = false;
+      this.autoDemoStep = 0;
+      this.autoDemoStageText = '';
+      this.autoDemoCamHint = null;
+      this.applyScenario('NOMINAL_PATROL');
+      this.setSwarmMode('SOLO');
+      this.pushLog('INFO', 'DEMO', 'AUTO DEMO COMPLETE // Returned to NOMINAL PATROL');
+    }
+  }
+
+  private stepDiagnostics(dt: number) {
+    if (!this.diagnosticsActive) return;
+    this.diagElapsed += dt;
+    const d = this.diagElapsed;
+
+    if (d >= 0.6 && this.diagStep === 0) {
+      this.diagStep = 1;
+      this.pushLog(
+        'INFO',
+        'DIAG',
+        `[1/4] EKF-60HZ IMU: PASS (Residual ${this.imuInnovation.toFixed(2)}° < Gate ${this.limits.ekfGateDeg.toFixed(1)}°)`
+      );
+    } else if (d >= 1.3 && this.diagStep === 1) {
+      this.diagStep = 2;
+      const navStatus =
+        this.navConfidence >= 75
+          ? 'LOCKED'
+          : this.navConfidence >= 38
+            ? 'DEGRADED'
+            : 'LOST';
+      this.pushLog(
+        'INFO',
+        'DIAG',
+        `[2/4] ${this.vehicleMode === 'UAV' ? 'GNSS RTK' : 'DVL ACOUSTIC'}: ${navStatus} (${this.navConfidence.toFixed(1)}% conf, ±${this.posUncertaintyM.toFixed(1)}m)`
+      );
+    } else if (d >= 2.1 && this.diagStep === 2) {
+      this.diagStep = 3;
+      this.pushLog(
+        'INFO',
+        'DIAG',
+        `[3/4] ACTUATORS & BUS: ${this.voltage.toFixed(2)}V, Cap ${Math.round(this.thrustCapPct)}%, M2 ${this.m2MotorLoss ? 'OFFLINE' : 'NOMINAL'}`
+      );
+    } else if (d >= 2.9 && this.diagStep === 3) {
+      this.diagnosticsActive = false;
+      this.diagStep = 0;
+      this.pushLog(
+        'INFO',
+        'DIAG',
+        `[4/4] CRYPTO LINK & FAILSAFE GATE: PASS (${Math.round(this.latencyMs)}ms) // SWEEP COMPLETE`
+      );
+    }
+  }
+
   public step(dtSec: number): TelemetrySnapshot {
     const dt = clamp(dtSec, 0.001, 0.1);
     this.missionElapsedSec += dt;
     const t = this.missionElapsedSec;
 
+    this.stepAutoDemo(dt);
+    this.stepDiagnostics(dt);
     this.stepCascadeDemo(dt);
 
     const fBat = this.effectiveFault('batterySag');
@@ -993,6 +1236,14 @@ export class TelemetryEngine {
       targetPitch += driftBiasPitch + highFreqJitter * 0.7;
     }
 
+    if (this.m2MotorLoss) {
+      this.m2LossElapsed += dt;
+      const transientDamp = Math.exp(-this.m2LossElapsed * 0.45);
+      targetRoll += 16 * transientDamp * Math.sin(t * 4.2) + 4.5;
+      targetPitch += 11 * transientDamp * Math.cos(t * 3.6);
+      targetYawRate += 38 * transientDamp + 6 * Math.sin(t * 2.5);
+    }
+
     targetRoll = clamp(targetRoll, -42, 42);
     targetPitch = clamp(targetPitch, -34, 34);
 
@@ -1108,6 +1359,12 @@ export class TelemetryEngine {
       if (isFailsafe && this.verticalPos <= 0.65) {
         desiredActuators = desiredActuators.map(() => 18);
       }
+      if (this.m2MotorLoss) {
+        desiredActuators[1] = 0; // M2 Motor Lost
+        desiredActuators[0] = Math.min(100, desiredActuators[0] + 24);
+        desiredActuators[2] = Math.min(100, desiredActuators[2] + 18);
+        desiredActuators[3] = Math.min(100, desiredActuators[3] + 28);
+      }
     } else {
       const fwd = (isFailsafe ? 8 : this.groundSpeed * 22) + distLoad * 0.55;
       const lat = Math.abs(rollMix) * 28 + distLoad * 0.85;
@@ -1124,6 +1381,10 @@ export class TelemetryEngine {
         vrt - pitchMix * 14,
         vrt + pitchMix * 14,
       ];
+      if (this.m2MotorLoss) {
+        desiredActuators[1] = 0;
+        desiredActuators[0] = Math.min(100, desiredActuators[0] + 26);
+      }
     }
 
     desiredActuators.forEach((targetVal, i) => {
@@ -1419,6 +1680,15 @@ export class TelemetryEngine {
       wingmen: this.wingmen.map((w) => ({ ...w })),
       formationSpacingM: avgSpacing,
       rthActive: this.rthActive,
+      stealthMode: this.stealthMode,
+      m2MotorLoss: this.m2MotorLoss,
+      diagnosticsActive: this.diagnosticsActive,
+      autoDemo: {
+        active: this.autoDemoActive,
+        elapsedSec: this.autoDemoElapsed,
+        cameraHint: this.autoDemoCamHint,
+        stageText: this.autoDemoStageText,
+      },
       activeMitigations: Array.from(this.activeMitigations),
       scenario: this.scenario,
       cascadeActive: this.cascadeActive,

@@ -120,6 +120,15 @@ export interface TelemetrySnapshot {
   wingmen: WingmanState[];
   formationSpacingM: number;
   rthActive: boolean;
+  stealthMode: boolean;
+  m2MotorLoss: boolean;
+  diagnosticsActive: boolean;
+  autoDemo: {
+    active: boolean;
+    elapsedSec: number;
+    cameraHint: 'CHASE' | 'ORBIT' | 'TOP-DOWN' | null;
+    stageText: string;
+  };
   activeMitigations: MitigationId[];
   scenario: ScenarioPreset;
   cascadeActive: boolean;

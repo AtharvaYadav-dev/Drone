@@ -4,9 +4,11 @@ import {
   Anchor,
   Lock,
   Plane,
+  Play,
   Radio,
   ShieldAlert,
   SlidersHorizontal,
+  Square,
   Volume2,
   VolumeX,
 } from 'lucide-react';
@@ -26,6 +28,8 @@ interface TopCommandBarProps {
   onUpdateLimits: (patch: Partial<FailsafeLimits>) => void;
   onChangeVehicleMode: (mode: VehicleMode) => void;
   onChangeFlightMode: (mode: FlightMode) => void;
+  onStartAutoDemo: () => void;
+  onStopAutoDemo: () => void;
 }
 
 function formatMissionTime(sec: number): string {
@@ -43,6 +47,8 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   onUpdateLimits,
   onChangeVehicleMode,
   onChangeFlightMode,
+  onStartAutoDemo,
+  onStopAutoDemo,
 }) => {
   const [limitsOpen, setLimitsOpen] = useState(false);
   const labels = VEHICLE_LABELS[snapshot.vehicleMode];
@@ -138,8 +144,30 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         </div>
       </div>
 
-      {/* Right Tools: LIMITS Popover, AUDIO Toggle, Fault Pill, Flight Mode */}
+      {/* Right Tools: AUTO DEMO, LIMITS Popover, AUDIO Toggle, Fault Pill, Flight Mode */}
       <div className="topbar-right">
+        <button
+          type="button"
+          className={`auto-demo-btn mono ${snapshot.autoDemo.active ? 'running' : ''}`}
+          onClick={() => {
+            avionicsAudio.playClick();
+            if (snapshot.autoDemo.active) onStopAutoDemo();
+            else onStartAutoDemo();
+          }}
+          title={
+            snapshot.autoDemo.active
+              ? snapshot.autoDemo.stageText
+              : 'Launch 20-second choreographed mission showcase'
+          }
+        >
+          {snapshot.autoDemo.active ? <Square size={10} /> : <Play size={10} />}
+          <span>
+            {snapshot.autoDemo.active
+              ? `STOP DEMO ${snapshot.autoDemo.elapsedSec.toFixed(0)}/20s`
+              : 'AUTO DEMO'}
+          </span>
+        </button>
+
         <div className="limits-wrap">
           <button
             type="button"

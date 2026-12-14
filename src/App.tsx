@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { avionicsAudio } from './audio/avionicsAudio';
+import { AiCopilotBar } from './components/AiCopilotBar';
 import { AttitudeViewport } from './components/AttitudeViewport';
 import { BlackboxBar } from './components/BlackboxBar';
 import { EventLogStream } from './components/EventLogStream';
@@ -201,6 +202,7 @@ export function App() {
 
   const handleVehicleMode = useCallback(
     (mode: VehicleMode) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.setVehicleMode(mode);
       syncControlState();
     },
@@ -209,6 +211,7 @@ export function App() {
 
   const handleFlightMode = useCallback(
     (mode: FlightMode) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.setFlightMode(mode);
       syncControlState();
     },
@@ -217,6 +220,7 @@ export function App() {
 
   const handleSwarmMode = useCallback(
     (mode: SwarmMode) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.setSwarmMode(mode);
       syncControlState();
     },
@@ -225,6 +229,7 @@ export function App() {
 
   const handleAddWaypoint = useCallback(
     (x: number, z: number) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.addWaypoint(x, z);
       syncControlState();
     },
@@ -232,6 +237,7 @@ export function App() {
   );
 
   const handleEngageRth = useCallback(() => {
+    engineRef.current!.stopAutoDemo(false);
     engineRef.current!.engageRth();
     syncControlState();
   }, [syncControlState]);
@@ -245,6 +251,7 @@ export function App() {
       key: FaultKey,
       patch: Partial<{ enabled: boolean; severity: number }>
     ) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.updateFault(key, patch);
       syncControlState();
     },
@@ -253,6 +260,7 @@ export function App() {
 
   const handleSelectScenario = useCallback(
     (preset: Exclude<ScenarioPreset, 'CUSTOM'>) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.applyScenario(preset);
       syncControlState();
     },
@@ -260,22 +268,43 @@ export function App() {
   );
 
   const handleTriggerCascade = useCallback(() => {
+    engineRef.current!.stopAutoDemo(false);
     engineRef.current!.triggerCascadeFault();
     syncControlState();
   }, [syncControlState]);
 
   const handleSpawnObstacle = useCallback(() => {
+    engineRef.current!.stopAutoDemo(false);
     engineRef.current!.spawnObstacle();
     syncControlState();
   }, [syncControlState]);
 
   const handleApplyMitigation = useCallback(
     (id: MitigationId) => {
+      engineRef.current!.stopAutoDemo(false);
       engineRef.current!.applyMitigation(id);
       syncControlState();
     },
     [syncControlState]
   );
+
+  const handleAiCommand = useCallback(
+    (cmd: string) => {
+      engineRef.current!.executeAiCommand(cmd);
+      syncControlState();
+    },
+    [syncControlState]
+  );
+
+  const handleStartAutoDemo = useCallback(() => {
+    engineRef.current!.startAutoDemo();
+    syncControlState();
+  }, [syncControlState]);
+
+  const handleStopAutoDemo = useCallback(() => {
+    engineRef.current!.stopAutoDemo(true);
+    syncControlState();
+  }, [syncControlState]);
 
   const handleUpdateLimits = useCallback(
     (patch: Partial<FailsafeLimits>) => {
@@ -348,6 +377,8 @@ export function App() {
         onUpdateLimits={handleUpdateLimits}
         onChangeVehicleMode={handleVehicleMode}
         onChangeFlightMode={handleFlightMode}
+        onStartAutoDemo={handleStartAutoDemo}
+        onStopAutoDemo={handleStopAutoDemo}
       />
 
       <main className="tactical-stage">
@@ -359,7 +390,22 @@ export function App() {
           onAddWaypoint={handleAddWaypoint}
           onEngageRth={handleEngageRth}
           onChangeManualInput={handleManualInput}
+          onCancelDemo={handleStopAutoDemo}
         />
+
+        {snapshot.autoDemo.active && (
+          <div className="auto-demo-banner mono">
+            <span className="demo-pulse-dot" />
+            <span>CINEMATIC AUTO DEMO // {snapshot.autoDemo.stageText}</span>
+          </div>
+        )}
+
+        <div className="ai-copilot-dock">
+          <AiCopilotBar
+            snapshot={snapshot}
+            onExecuteCommand={handleAiCommand}
+          />
+        </div>
 
         <div className="blackbox-dock">
           <BlackboxBar

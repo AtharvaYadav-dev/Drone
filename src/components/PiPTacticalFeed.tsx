@@ -3,7 +3,7 @@ import { ChevronDown, ChevronUp, Home } from 'lucide-react';
 import { avionicsAudio } from '../audio/avionicsAudio';
 import { TelemetrySnapshot } from '../types/telemetry';
 
-type PiPTab = 'TAC_MAP' | 'EO_SONAR';
+type PiPTab = 'EO_SONAR' | 'TAC_MAP';
 
 interface PiPTacticalFeedProps {
   snapshotRef: React.MutableRefObject<TelemetrySnapshot>;
@@ -18,9 +18,9 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
   onAddWaypoint,
   onEngageRth,
 }) => {
-  const [tab, setTab] = useState<PiPTab>('TAC_MAP');
+  const [tab, setTab] = useState<PiPTab>('EO_SONAR');
   const [collapsed, setCollapsed] = useState(false);
-  const tabRef = useRef<PiPTab>('TAC_MAP');
+  const tabRef = useRef<PiPTab>('EO_SONAR');
   tabRef.current = tab;
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -321,12 +321,27 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         ctx.stroke();
 
         ctx.font = '600 7.5px "JetBrains Mono", monospace';
-        ctx.fillStyle = s.obstacle.active ? '#FECACA' : '#A7F3D0';
+        ctx.fillStyle = s.obstacle.active || s.flightMode === 'SAFE_FAILSAFE' ? '#FECACA' : '#A7F3D0';
+        const tempC = (38.4 + Math.sin(s.missionElapsedSec * 1.3) * 0.4).toFixed(1);
         ctx.fillText(
-          s.obstacle.active ? 'HAZARD-01' : 'TRK-01 // WP',
+          s.obstacle.active ? `HAZARD-01 // ${tempC}°C` : `TRK-01 // ${tempC}°C`,
           bx,
           by - 3
         );
+
+        // Alert flash border inside EO-IR when FAILSAFE or fault active
+        if (s.flightMode === 'SAFE_FAILSAFE') {
+          const blink = Math.sin(s.missionElapsedSec * 10) > 0;
+          if (blink) {
+            ctx.strokeStyle = 'rgba(255, 59, 48, 0.9)';
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(1.5, 1.5, w - 3, h - 3);
+            ctx.fillStyle = 'rgba(255, 59, 48, 0.85)';
+            ctx.fillRect(6, 5, 86, 12);
+            ctx.fillStyle = '#FEF2F2';
+            ctx.fillText('! FAULT ALERT !', 9, 13.5);
+          }
+        }
 
         // Center Crosshair Reticle
         ctx.strokeStyle = 'rgba(254, 240, 138, 0.55)';
@@ -353,7 +368,7 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
 
         ctx.fillStyle = '#FEF08A';
         ctx.fillText(
-          `IRONBOW FLIR • LRF ${(s.verticalPos * 1.15).toFixed(1)}m`,
+          `EO-IR WHOT • 4.0x • LRF ${(s.verticalPos * 1.15).toFixed(1)}m`,
           6,
           h - 5
         );
@@ -448,19 +463,13 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
   };
 
   return (
-    <div className={`panel glass-panel pip-panel ${collapsed ? 'pip-collapsed' : ''}`}>
+    <div
+      className={`panel glass-panel pip-panel ${
+        collapsed ? 'pip-collapsed' : ''
+      } ${snapshot.flightMode === 'SAFE_FAILSAFE' ? 'pip-alert' : ''}`}
+    >
       <div className="panel-header pip-header">
         <div className="pip-tabs mono">
-          <button
-            type="button"
-            className={`pip-tab ${tab === 'TAC_MAP' ? 'active' : ''}`}
-            onClick={() => {
-              avionicsAudio.playClick();
-              setTab('TAC_MAP');
-            }}
-          >
-            TAC MAP
-          </button>
           <button
             type="button"
             className={`pip-tab ${tab === 'EO_SONAR' ? 'active' : ''}`}
@@ -469,7 +478,17 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
               setTab('EO_SONAR');
             }}
           >
-            {snapshot.vehicleMode === 'UAV' ? 'EO-IR' : 'SONAR'}
+            {snapshot.vehicleMode === 'UAV' ? 'EO-IR THERMAL' : 'SONAR / IR'}
+          </button>
+          <button
+            type="button"
+            className={`pip-tab ${tab === 'TAC_MAP' ? 'active' : ''}`}
+            onClick={() => {
+              avionicsAudio.playClick();
+              setTab('TAC_MAP');
+            }}
+          >
+            TAC RADAR
           </button>
         </div>
 

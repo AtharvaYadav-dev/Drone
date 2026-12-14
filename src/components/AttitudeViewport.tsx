@@ -19,6 +19,7 @@ interface AttitudeViewportProps {
   onAddWaypoint: (x: number, z: number) => void;
   onEngageRth: () => void;
   onChangeManualInput: (patch: Partial<ManualControlInput>) => void;
+  onCancelDemo: () => void;
 }
 
 interface Vec3 {
@@ -253,10 +254,17 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
   onAddWaypoint,
   onEngageRth,
   onChangeManualInput,
+  onCancelDemo,
 }) => {
   const [cameraMode, setCameraMode] = useState<CameraMode>('CHASE');
   const cameraModeRef = useRef<CameraMode>('CHASE');
   cameraModeRef.current = cameraMode;
+
+  useEffect(() => {
+    if (snapshot.autoDemo.active && snapshot.autoDemo.cameraHint) {
+      setCameraMode(snapshot.autoDemo.cameraHint);
+    }
+  }, [snapshot.autoDemo.active, snapshot.autoDemo.cameraHint]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -382,11 +390,26 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
       ctx.fillRect(-w * 1.6, pitchPx, w * 3.2, h * 1.6);
 
       if (camMode !== 'TOP-DOWN') {
+        // Glowing horizon atmospheric fog/haze band
+        const fogGrad = ctx.createLinearGradient(0, pitchPx - 28, 0, pitchPx + 28);
+        fogGrad.addColorStop(0, 'rgba(0,0,0,0)');
+        fogGrad.addColorStop(
+          0.5,
+          isFailsafe
+            ? 'rgba(255, 59, 48, 0.16)'
+            : isUAV
+              ? 'rgba(56, 189, 248, 0.14)'
+              : 'rgba(45, 212, 191, 0.18)'
+        );
+        fogGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = fogGrad;
+        ctx.fillRect(-w * 1.2, pitchPx - 28, w * 2.4, 56);
+
         ctx.strokeStyle = isFailsafe
-          ? 'rgba(255, 59, 48, 0.42)'
+          ? 'rgba(255, 59, 48, 0.45)'
           : isUAV
-            ? 'rgba(34, 211, 238, 0.25)'
-            : 'rgba(45, 212, 191, 0.3)';
+            ? 'rgba(34, 211, 238, 0.28)'
+            : 'rgba(45, 212, 191, 0.34)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(-w * 0.55, pitchPx);
@@ -419,24 +442,60 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
       }
       ctx.restore();
 
-      // Atmospheric / Bioluminescent particulate field
+      // ROV Volumetric Caustic Light Rays
+      if (!isUAV) {
+        ctx.save();
+        for (let i = 0; i < 4; i++) {
+          const rx = w * (0.12 + i * 0.16) + Math.sin(s.missionElapsedSec * 0.4 + i) * 24;
+          const rayGrad = ctx.createLinearGradient(rx, 0, rx + 70, h * 0.72);
+          rayGrad.addColorStop(0, 'rgba(103, 232, 249, 0.12)');
+          rayGrad.addColorStop(1, 'rgba(6, 182, 212, 0)');
+          ctx.fillStyle = rayGrad;
+          ctx.beginPath();
+          ctx.moveTo(rx - 14, 0);
+          ctx.lineTo(rx + 26, 0);
+          ctx.lineTo(rx + 115, h * 0.78);
+          ctx.lineTo(rx + 35, h * 0.78);
+          ctx.closePath();
+          ctx.fill();
+        }
+        ctx.restore();
+      }
+
+      // Environmental Particles: Fast Wind-Streak Lines (UAV) / Rising Bioluminescent Bubbles (ROV)
       {
         const relAng = ((s.disturbance.headingDeg - s.attitude.yaw - 90) * Math.PI) / 180;
         const dx = Math.cos(relAng);
-        const dy = Math.sin(relAng);
-        const speedMul = 0.07 + s.disturbance.gustFactor * 0.24;
+        const dy = isUAV ? Math.sin(relAng) : -0.65;
+        const speedMul = isUAV
+          ? 0.16 + s.disturbance.gustFactor * 0.55
+          : 0.08 + s.disturbance.gustFactor * 0.22;
         ctx.save();
         for (const p of particlesRef.current) {
           const pxNorm = (((p.x + s.missionElapsedSec * dx * p.speed * speedMul) % 1) + 1) % 1;
           const pyNorm = (((p.y + s.missionElapsedSec * dy * p.speed * speedMul) % 1) + 1) % 1;
           const sx = pxNorm * w;
           const sy = 36 + pyNorm * (h - 36);
-          ctx.fillStyle = isUAV
-            ? 'rgba(125, 211, 252, 0.16)'
-            : 'rgba(103, 232, 249, 0.3)';
-          ctx.beginPath();
-          ctx.arc(sx, sy, isUAV ? p.size * 0.65 : p.size, 0, Math.PI * 2);
-          ctx.fill();
+          if (isUAV) {
+            const streakLen = 10 + s.disturbance.gustFactor * 26;
+            ctx.strokeStyle =
+              s.disturbance.gustFactor > 0.55
+                ? 'rgba(251, 191, 36, 0.26)'
+                : 'rgba(148, 163, 184, 0.2)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(sx, sy);
+            ctx.lineTo(sx - dx * streakLen, sy - dy * streakLen);
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = 'rgba(103, 232, 249, 0.34)';
+            ctx.strokeStyle = 'rgba(165, 243, 252, 0.55)';
+            ctx.lineWidth = 0.7;
+            ctx.beginPath();
+            ctx.arc(sx, sy, p.size * 1.4, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          }
         }
         ctx.restore();
       }
@@ -1258,6 +1317,40 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           wireHighlight,
           0.74
         );
+        // Rear tail battery & avionics spine
+        addShadedBox(
+          faces,
+          { x: -0.14, y: 0.04, z: -0.44 },
+          { x: 0.14, y: 0.14, z: -0.22 },
+          zeroOffset,
+          s.attitude.roll,
+          s.attitude.pitch,
+          yawView,
+          cx,
+          cy,
+          modelScale,
+          camElev,
+          [42, 54, 78],
+          wireHighlight,
+          0.72
+        );
+        // Front stabilized EO-IR Camera Gimbal suspended beneath nose
+        addShadedBox(
+          faces,
+          { x: -0.1, y: -0.18, z: 0.32 },
+          { x: 0.1, y: -0.05, z: 0.5 },
+          zeroOffset,
+          s.attitude.roll * 0.25,
+          s.attitude.pitch * 0.25,
+          yawView,
+          cx,
+          cy,
+          modelScale,
+          camElev,
+          [22, 32, 48],
+          '#38BDF8',
+          0.85
+        );
         addShadedBox(
           faces,
           { x: -0.12, y: -0.05, z: 0.38 },
@@ -1365,7 +1458,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         for (const item of armItems) {
           const act = s.actuators[item.idx];
           const out = act?.outputPct ?? 50;
-          const color = getHeatColor(out, isFailsafe);
+          const isMotorDead = s.m2MotorLoss && item.idx === 1;
+          const color = isMotorDead ? '#FF3B30' : getHeatColor(out, isFailsafe);
 
           // Ground downwash glow ring matching rotor heatmap color
           const washPt = project3D(
@@ -1477,10 +1571,11 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           ctx.stroke();
 
           for (const offset of [0, Math.PI / 2]) {
-            const bladeAngle =
-              rotorPhaseRef.current * (item.idx % 2 === 0 ? 1 : -1) +
-              item.idx * 1.1 +
-              offset;
+            const bladeAngle = isMotorDead
+              ? 0.4 + offset
+              : rotorPhaseRef.current * (item.idx % 2 === 0 ? 1 : -1) +
+                item.idx * 1.1 +
+                offset;
             const b1 = project3D(
               rotateVehiclePoint(
                 {
@@ -1529,8 +1624,42 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           ctx.font = '600 9px "JetBrains Mono", monospace';
           ctx.fillStyle = color;
           ctx.textAlign = 'center';
-          ctx.fillText(`${act?.id ?? ''} ${Math.round(out)}%`, item.proj.x, item.proj.y - 12);
+          ctx.fillText(
+            isMotorDead ? 'M2 OFFLINE' : `${act?.id ?? ''} ${Math.round(out)}%`,
+            item.proj.x,
+            item.proj.y - 12
+          );
         }
+
+        // Blinking Aviation Navigation Strobes (Port Red, Starboard Green, Tail White; dimmed in STEALTH)
+        const strobeBlink = Math.sin(s.missionElapsedSec * 9.5) > 0.45;
+        const strobeAlpha = s.stealthMode ? 0.18 : strobeBlink ? 0.95 : 0.25;
+        const strobeList: Array<{ pos: Vec3; color: string; r: number }> = [
+          { pos: { x: -0.78, y: 0.06, z: 0.72 }, color: '#FF3B30', r: 3.8 }, // Port Crimson
+          { pos: { x: 0.78, y: 0.06, z: 0.72 }, color: '#10B981', r: 3.8 }, // Starboard Emerald
+          { pos: { x: 0, y: 0.14, z: -0.45 }, color: '#F8FAFC', r: strobeBlink ? 4.4 : 2.2 }, // Tail White
+          { pos: { x: 0, y: -0.12, z: 0.51 }, color: '#38BDF8', r: 2.8 }, // Gimbal Lens Glint
+        ];
+        ctx.save();
+        for (const st of strobeList) {
+          const sp = project3D(
+            rotateVehiclePoint(st.pos, s.attitude.roll, s.attitude.pitch, yawView),
+            cx,
+            cy,
+            modelScale,
+            camElev
+          );
+          ctx.globalAlpha = strobeAlpha * 0.4;
+          ctx.fillStyle = st.color;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, st.r * 2.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.globalAlpha = strobeAlpha;
+          ctx.beginPath();
+          ctx.arc(sp.x, sp.y, st.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.restore();
       } else {
         const thrusters: Array<{ pos: Vec3; idx: number }> = [
           { pos: { x: -0.5, y: -0.05, z: -0.52 }, idx: 0 },
@@ -1816,6 +1945,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
                 className={`cam-btn ${cameraMode === mode ? 'active' : ''}`}
                 onClick={() => {
                   avionicsAudio.playClick();
+                  onCancelDemo();
                   setCameraMode(mode);
                 }}
               >
