@@ -17,6 +17,7 @@ import { avionicsAudio } from '../audio/avionicsAudio';
 import {
   FaultConfig,
   FaultKey,
+  MitigationId,
   ScenarioPreset,
   TelemetrySnapshot,
 } from '../types/telemetry';
@@ -31,6 +32,7 @@ interface FaultInjectionPanelProps {
   onSelectScenario: (preset: Exclude<ScenarioPreset, 'CUSTOM'>) => void;
   onTriggerCascade: () => void;
   onSpawnObstacle: () => void;
+  onApplyMitigation: (id: MitigationId) => void;
 }
 
 export const FaultInjectionPanel: React.FC<FaultInjectionPanelProps> = ({
@@ -40,6 +42,7 @@ export const FaultInjectionPanel: React.FC<FaultInjectionPanelProps> = ({
   onSelectScenario,
   onTriggerCascade,
   onSpawnObstacle,
+  onApplyMitigation,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const isUAV = snapshot.vehicleMode === 'UAV';
@@ -235,6 +238,46 @@ export const FaultInjectionPanel: React.FC<FaultInjectionPanelProps> = ({
           <span className="causal-action">{snapshot.causalChain.action}</span>
         </span>
       </div>
+
+      {/* 1-Click Autonomous Recovery Recommendations when fault active */}
+      {(snapshot.activeFaultCount > 0 || snapshot.flightMode === 'SAFE_FAILSAFE') && (
+        <div className="recovery-chips-row mono">
+          <span className="rec-label">MITIGATE:</span>
+          {faults.batterySag.enabled && (
+            <button
+              type="button"
+              className={`rec-chip ${
+                snapshot.activeMitigations.includes('CAP_CRUISE') ? 'applied' : ''
+              }`}
+              onClick={() => onApplyMitigation('CAP_CRUISE')}
+            >
+              [CAP CRUISE 60%]
+            </button>
+          )}
+          {(faults.navDropout.enabled || faults.imuDrift.enabled) && (
+            <button
+              type="button"
+              className={`rec-chip ${
+                snapshot.activeMitigations.includes('OPTICAL_FLOW') ? 'applied' : ''
+              }`}
+              onClick={() => onApplyMitigation('OPTICAL_FLOW')}
+            >
+              [ENABLE OPTICAL FLOW]
+            </button>
+          )}
+          {(faults.packetLoss.enabled || snapshot.activeFaultCount >= 2 || snapshot.flightMode === 'SAFE_FAILSAFE') && (
+            <button
+              type="button"
+              className={`rec-chip ${
+                snapshot.activeMitigations.includes('ENGAGE_RTH') ? 'applied' : ''
+              }`}
+              onClick={() => onApplyMitigation('ENGAGE_RTH')}
+            >
+              [ENGAGE RTH]
+            </button>
+          )}
+        </div>
+      )}
 
       {!collapsed && (
         <>

@@ -132,7 +132,7 @@ function drawGrid(
   const plotW = w - padL - padR;
   const plotH = h - padT - padB;
 
-  ctx.strokeStyle = 'rgba(148, 163, 184, 0.1)';
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.12)';
   ctx.lineWidth = 1;
 
   yTicks.forEach((norm) => {
@@ -175,10 +175,10 @@ function drawEventMarkers(
     const x = padL + ((m.t - tMin) / tSpan) * plotW;
     const col =
       m.severity === 'crit'
-        ? 'rgba(255, 59, 48, 0.78)'
+        ? 'rgba(255, 59, 48, 0.85)'
         : m.severity === 'warn'
-          ? 'rgba(245, 158, 11, 0.72)'
-          : 'rgba(16, 185, 129, 0.65)';
+          ? 'rgba(245, 158, 11, 0.78)'
+          : 'rgba(34, 211, 238, 0.72)';
 
     ctx.setLineDash([2, 3]);
     ctx.strokeStyle = col;
@@ -190,7 +190,7 @@ function drawEventMarkers(
 
     ctx.setLineDash([]);
     ctx.fillStyle = col;
-    const tx = Math.min(padL + plotW - 42, x + 2);
+    const tx = Math.min(padL + plotW - 44, x + 2);
     ctx.fillText(m.label, tx, padT + 8);
   }
   ctx.restore();
@@ -233,16 +233,16 @@ function drawLiveDot(
 ) {
   ctx.save();
   ctx.fillStyle = color;
-  ctx.globalAlpha = 0.28;
+  ctx.globalAlpha = 0.34;
   ctx.beginPath();
-  ctx.arc(x, y, 5.5, 0, Math.PI * 2);
+  ctx.arc(x, y, 6, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.globalAlpha = 1;
   ctx.shadowColor = color;
-  ctx.shadowBlur = 8;
+  ctx.shadowBlur = 10;
   ctx.beginPath();
-  ctx.arc(x, y, 2.7, 0, Math.PI * 2);
+  ctx.arc(x, y, 2.8, 0, Math.PI * 2);
   ctx.fill();
   ctx.restore();
 }
@@ -280,7 +280,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
   return (
     <div className="charts-stack">
-      {/* 1. Battery Voltage / Sag */}
+      {/* 1. Battery Bus: Electric Emerald / Cyan */}
       <RollingChartCard
         title="BATTERY BUS / SAG"
         microLabel="CH-01"
@@ -305,7 +305,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             padT + (1 - Math.max(0, Math.min(1, (v - vMin) / (vMax - vMin)))) * plotH;
 
           const yCrit = toY(snapshot.limits.critVoltRth);
-          ctx.fillStyle = 'rgba(255, 59, 48, 0.06)';
+          ctx.fillStyle = 'rgba(255, 59, 48, 0.08)';
           ctx.fillRect(padL, yCrit, plotW, padT + plotH - yCrit);
 
           drawGrid(ctx, padL, padR, padT, padB, w, h, [0, 0.33, 0.66, 1]);
@@ -313,7 +313,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           drawReplayCursor(ctx, pts, replayTime, padL, padT, plotW, plotH);
 
           ctx.font = '500 8.5px "JetBrains Mono", monospace';
-          ctx.fillStyle = '#64748B';
+          ctx.fillStyle = '#34D399';
           ctx.textAlign = 'right';
           for (const val of [18, 21, 24, 26]) {
             ctx.fillText(`${val}V`, padL - 4, toY(val) + 3);
@@ -322,13 +322,13 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           ctx.save();
           ctx.setLineDash([4, 4]);
           const yWarn = toY(22.0);
-          ctx.strokeStyle = 'rgba(245, 158, 11, 0.48)';
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.52)';
           ctx.beginPath();
           ctx.moveTo(padL, yWarn);
           ctx.lineTo(padL + plotW, yWarn);
           ctx.stroke();
 
-          ctx.strokeStyle = 'rgba(255, 59, 48, 0.65)';
+          ctx.strokeStyle = 'rgba(255, 59, 48, 0.72)';
           ctx.beginPath();
           ctx.moveTo(padL, yCrit);
           ctx.lineTo(padL + plotW, yCrit);
@@ -344,16 +344,40 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
                 ? '#F59E0B'
                 : '#10B981';
 
+          const strokeGrad = ctx.createLinearGradient(padL, 0, padL + plotW, 0);
+          if (batState === 'ok') {
+            strokeGrad.addColorStop(0, '#06B6D4');
+            strokeGrad.addColorStop(1, '#34D399');
+          } else {
+            strokeGrad.addColorStop(0, lineColor);
+            strokeGrad.addColorStop(1, lineColor);
+          }
+
           const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
           grad.addColorStop(
             0,
             batState === 'crit'
-              ? 'rgba(255, 59, 48, 0.25)'
+              ? 'rgba(255, 59, 48, 0.34)'
               : batState === 'warn'
-                ? 'rgba(245, 158, 11, 0.22)'
-                : 'rgba(16, 185, 129, 0.22)'
+                ? 'rgba(245, 158, 11, 0.28)'
+                : 'rgba(16, 185, 129, 0.32)'
           );
-          grad.addColorStop(1, 'rgba(16, 185, 129, 0)');
+          grad.addColorStop(1, 'rgba(6, 182, 212, 0.01)');
+
+          ctx.save();
+          ctx.shadowColor = lineColor;
+          ctx.shadowBlur = 7;
+          ctx.beginPath();
+          pts.forEach((pt, idx) => {
+            const x = padL + (idx / (pts.length - 1)) * plotW;
+            const y = toY(pt.voltage);
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
+          ctx.strokeStyle = strokeGrad;
+          ctx.lineWidth = 2.1;
+          ctx.stroke();
+          ctx.restore();
 
           ctx.beginPath();
           pts.forEach((pt, idx) => {
@@ -362,10 +386,6 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             if (idx === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           });
-          ctx.strokeStyle = lineColor;
-          ctx.lineWidth = 1.9;
-          ctx.stroke();
-
           ctx.lineTo(padL + plotW, padT + plotH);
           ctx.lineTo(padL, padT + plotH);
           ctx.closePath();
@@ -377,7 +397,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
         }}
       />
 
-      {/* 2. Altitude / Depth */}
+      {/* 2. Altitude / Depth: Solar Amber / Gold */}
       <RollingChartCard
         title={isUAV ? labels.verticalLabel : 'DEPTH (BSL) & PRESSURE'}
         microLabel="CH-02"
@@ -413,7 +433,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           drawReplayCursor(ctx, pts, replayTime, padL, padT, plotW, plotH);
 
           ctx.font = '500 8.5px "JetBrains Mono", monospace';
-          ctx.fillStyle = '#64748B';
+          ctx.fillStyle = '#FBBF24';
           ctx.textAlign = 'right';
           const tickVals = isUAV ? [0, 20, 40, 60] : [0, 40, 80, 120];
           for (const val of tickVals) {
@@ -424,7 +444,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
           ctx.save();
           ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.42)';
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.45)';
           ctx.beginPath();
           pts.forEach((pt, idx) => {
             const x = padL + (idx / (pts.length - 1)) * plotW;
@@ -439,9 +459,12 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             snapshot.flightMode === 'SAFE_FAILSAFE'
               ? '#FF3B30'
               : isUAV
-                ? '#F1F5F9'
-                : '#5EEAD4';
+                ? '#FBBF24'
+                : '#2DD4BF';
 
+          ctx.save();
+          ctx.shadowColor = lineColor;
+          ctx.shadowBlur = 7;
           ctx.beginPath();
           pts.forEach((pt, idx) => {
             const x = padL + (idx / (pts.length - 1)) * plotW;
@@ -450,18 +473,26 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             else ctx.lineTo(x, y);
           });
           ctx.strokeStyle = lineColor;
-          ctx.lineWidth = 1.9;
+          ctx.lineWidth = 2.1;
           ctx.stroke();
+          ctx.restore();
 
           const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
           grad.addColorStop(
             0,
-            isUAV ? 'rgba(241, 245, 249, 0.14)' : 'rgba(94, 234, 212, 0.03)'
+            isUAV ? 'rgba(245, 158, 11, 0.3)' : 'rgba(45, 212, 191, 0.05)'
           );
           grad.addColorStop(
             1,
-            isUAV ? 'rgba(241, 245, 249, 0.01)' : 'rgba(94, 234, 212, 0.18)'
+            isUAV ? 'rgba(245, 158, 11, 0.02)' : 'rgba(45, 212, 191, 0.28)'
           );
+          ctx.beginPath();
+          pts.forEach((pt, idx) => {
+            const x = padL + (idx / (pts.length - 1)) * plotW;
+            const y = toY(pt.verticalPos);
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
           ctx.lineTo(padL + plotW, isUAV ? padT + plotH : padT);
           ctx.lineTo(padL, isUAV ? padT + plotH : padT);
           ctx.closePath();
@@ -473,7 +504,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
         }}
       />
 
-      {/* 3. Sensor Confidence & Latency */}
+      {/* 3. Confidence & Link Latency: Vivid Violet / Magenta */}
       <RollingChartCard
         title="CONFIDENCE / LINK LATENCY"
         microLabel="CH-03"
@@ -499,7 +530,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             padT + (1 - Math.max(0, Math.min(1, ms / 500))) * plotH;
 
           const yMinConf = toConfY(40);
-          ctx.fillStyle = 'rgba(255, 59, 48, 0.05)';
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.06)';
           ctx.fillRect(padL, yMinConf, plotW, padT + plotH - yMinConf);
 
           drawGrid(ctx, padL, padR, padT, padB, w, h, [0, 0.5, 1]);
@@ -507,13 +538,13 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           drawReplayCursor(ctx, pts, replayTime, padL, padT, plotW, plotH);
 
           ctx.font = '500 8.5px "JetBrains Mono", monospace';
-          ctx.fillStyle = '#CBD5E1';
+          ctx.fillStyle = '#C084FC';
           ctx.textAlign = 'right';
           for (const val of [0, 50, 100]) {
             ctx.fillText(`${val}%`, padL - 4, toConfY(val) + 3);
           }
 
-          ctx.fillStyle = '#F59E0B';
+          ctx.fillStyle = '#F472B6';
           ctx.textAlign = 'left';
           for (const ms of [0, 250, 500]) {
             ctx.fillText(`${ms}`, padL + plotW + 4, toLatY(ms) + 3);
@@ -521,7 +552,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
           ctx.save();
           ctx.setLineDash([4, 4]);
-          ctx.strokeStyle = 'rgba(255, 59, 48, 0.48)';
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.52)';
           ctx.beginPath();
           ctx.moveTo(padL, yMinConf);
           ctx.lineTo(padL + plotW, yMinConf);
@@ -530,7 +561,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
           if (pts.length < 2) return;
 
-          // Latency trace (amber)
+          // Latency trace (vivid magenta)
           ctx.beginPath();
           pts.forEach((pt, idx) => {
             const x = padL + (idx / (pts.length - 1)) * plotW;
@@ -538,12 +569,15 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             if (idx === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           });
-          ctx.strokeStyle = 'rgba(245, 158, 11, 0.85)';
-          ctx.lineWidth = 1.4;
+          ctx.strokeStyle = '#EC4899';
+          ctx.lineWidth = 1.6;
           ctx.stroke();
 
-          // Confidence trace (titanium white / crimson if low)
-          const confColor = snapshot.nav.confidence < 40 ? '#FF3B30' : '#F1F5F9';
+          // Confidence trace (vivid violet)
+          const confColor = snapshot.nav.confidence < 40 ? '#FF3B30' : '#A855F7';
+          ctx.save();
+          ctx.shadowColor = confColor;
+          ctx.shadowBlur = 7;
           ctx.beginPath();
           pts.forEach((pt, idx) => {
             const x = padL + (idx / (pts.length - 1)) * plotW;
@@ -552,17 +586,25 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
             else ctx.lineTo(x, y);
           });
           ctx.strokeStyle = confColor;
-          ctx.lineWidth = 1.9;
+          ctx.lineWidth = 2.1;
           ctx.stroke();
+          ctx.restore();
 
           const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
           grad.addColorStop(
             0,
             snapshot.nav.confidence < 40
-              ? 'rgba(255, 59, 48, 0.2)'
-              : 'rgba(241, 245, 249, 0.12)'
+              ? 'rgba(255, 59, 48, 0.25)'
+              : 'rgba(168, 85, 247, 0.28)'
           );
-          grad.addColorStop(1, 'rgba(241, 245, 249, 0)');
+          grad.addColorStop(1, 'rgba(168, 85, 247, 0.01)');
+          ctx.beginPath();
+          pts.forEach((pt, idx) => {
+            const x = padL + (idx / (pts.length - 1)) * plotW;
+            const y = toConfY(pt.confidence);
+            if (idx === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          });
           ctx.lineTo(padL + plotW, padT + plotH);
           ctx.lineTo(padL, padT + plotH);
           ctx.closePath();
@@ -571,7 +613,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
           const last = pts[pts.length - 1];
           drawLiveDot(ctx, padL + plotW, toConfY(last.confidence), confColor);
-          drawLiveDot(ctx, padL + plotW, toLatY(last.latencyMs), '#F59E0B');
+          drawLiveDot(ctx, padL + plotW, toLatY(last.latencyMs), '#EC4899');
         }}
       />
     </div>

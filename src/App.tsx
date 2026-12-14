@@ -16,7 +16,10 @@ import {
   FaultKey,
   FlightMode,
   LogEvent,
+  ManualControlInput,
+  MitigationId,
   ScenarioPreset,
+  SwarmMode,
   TelemetryPoint,
   TelemetrySnapshot,
   VehicleMode,
@@ -45,7 +48,6 @@ export function App() {
     engineRef.current!.getBlackboxFrames()
   );
 
-  // Blackbox Replay & Audio states
   const [replayIdx, setReplayIdx] = useState<number | null>(null);
   const [isPaused, setIsPaused] = useState(false);
   const replayIdxRef = useRef<number | null>(null);
@@ -54,6 +56,57 @@ export function App() {
   isPausedRef.current = isPaused;
 
   const [audioEnabled, setAudioEnabled] = useState(false);
+
+  // Keyboard flight override listener (WASD, Q/E, Space/Shift)
+  useEffect(() => {
+    const keysDown = new Set<string>();
+
+    const updateKeys = () => {
+      const pitch =
+        (keysDown.has('KeyW') ? 1 : 0) - (keysDown.has('KeyS') ? 1 : 0);
+      const roll =
+        (keysDown.has('KeyD') ? 1 : 0) - (keysDown.has('KeyA') ? 1 : 0);
+      const yaw =
+        (keysDown.has('KeyE') ? 1 : 0) - (keysDown.has('KeyQ') ? 1 : 0);
+      const throttle =
+        (keysDown.has('Space') ? 1 : 0) -
+        (keysDown.has('ShiftLeft') || keysDown.has('ShiftRight') ? 1 : 0);
+      engineRef.current?.setManualInput({ pitch, roll, yaw, throttle });
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
+      if (
+        ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE', 'Space', 'ShiftLeft', 'ShiftRight'].includes(
+          e.code
+        )
+      ) {
+        if (snapshotRef.current.flightMode === 'MANUAL' && e.code === 'Space') {
+          e.preventDefault();
+        }
+        keysDown.add(e.code);
+        updateKeys();
+      }
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (keysDown.delete(e.code)) {
+        updateKeys();
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+    };
+  }, []);
 
   useEffect(() => {
     const engine = engineRef.current!;
@@ -81,7 +134,6 @@ export function App() {
             replayAccum -= steps * 0.1;
             nextIdx = rIdx + steps;
             if (nextIdx >= bb.length - 1) {
-              // Caught up to live!
               replayIdxRef.current = null;
               replayTimeRef.current = null;
               setReplayIdx(null);
@@ -131,7 +183,6 @@ export function App() {
 
   const syncControlState = useCallback(() => {
     const engine = engineRef.current!;
-    // Any live operator command returns to live stream
     replayIdxRef.current = null;
     replayTimeRef.current = null;
     isPausedRef.current = false;
@@ -164,6 +215,31 @@ export function App() {
     [syncControlState]
   );
 
+  const handleSwarmMode = useCallback(
+    (mode: SwarmMode) => {
+      engineRef.current!.setSwarmMode(mode);
+      syncControlState();
+    },
+    [syncControlState]
+  );
+
+  const handleAddWaypoint = useCallback(
+    (x: number, z: number) => {
+      engineRef.current!.addWaypoint(x, z);
+      syncControlState();
+    },
+    [syncControlState]
+  );
+
+  const handleEngageRth = useCallback(() => {
+    engineRef.current!.engageRth();
+    syncControlState();
+  }, [syncControlState]);
+
+  const handleManualInput = useCallback((patch: Partial<ManualControlInput>) => {
+    engineRef.current!.setManualInput(patch);
+  }, []);
+
   const handleUpdateFault = useCallback(
     (
       key: FaultKey,
@@ -192,6 +268,14 @@ export function App() {
     engineRef.current!.spawnObstacle();
     syncControlState();
   }, [syncControlState]);
+
+  const handleApplyMitigation = useCallback(
+    (id: MitigationId) => {
+      engineRef.current!.applyMitigation(id);
+      syncControlState();
+    },
+    [syncControlState]
+  );
 
   const handleUpdateLimits = useCallback(
     (patch: Partial<FailsafeLimits>) => {
@@ -267,14 +351,16 @@ export function App() {
       />
 
       <main className="tactical-stage">
-        {/* Full-Bleed Dominant 3D Attitude & Environment Viewport + PiP */}
         <AttitudeViewport
           snapshotRef={snapshotRef}
           snapshot={snapshot}
           isReplay={replayIdx !== null}
+          onChangeSwarmMode={handleSwarmMode}
+          onAddWaypoint={handleAddWaypoint}
+          onEngageRth={handleEngageRth}
+          onChangeManualInput={handleManualInput}
         />
 
-        {/* Slim Blackbox Replay Scrubber along bottom edge of clear 3D viewport */}
         <div className="blackbox-dock">
           <BlackboxBar
             frames={frames}
@@ -287,13 +373,11 @@ export function App() {
           />
         </div>
 
-        {/* Bottom-Left Translucent Glass Dock: Actuators + FSM Event Log */}
         <section className="dock-bottom-left">
           <ThrusterBars snapshot={snapshot} />
           <EventLogStream logs={logs} onClear={handleClearLogs} />
         </section>
 
-        {/* Right Translucent Glass Dock: Telemetry Charts + Fault Injection & Causal Chain */}
         <aside className="dock-right">
           <TelemetryCharts
             historyRef={historyRef}
@@ -308,6 +392,7 @@ export function App() {
             onSelectScenario={handleSelectScenario}
             onTriggerCascade={handleTriggerCascade}
             onSpawnObstacle={handleSpawnObstacle}
+            onApplyMitigation={handleApplyMitigation}
           />
         </aside>
       </main>

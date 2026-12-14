@@ -1,6 +1,28 @@
 export type VehicleMode = 'UAV' | 'ROV';
 
-export type FlightMode = 'AUTO' | 'HOLD' | 'SAFE_FAILSAFE';
+export type FlightMode = 'AUTO' | 'HOLD' | 'MANUAL' | 'SAFE_FAILSAFE';
+
+export type SwarmMode = 'SOLO' | 'SWARM_X3';
+
+export type MitigationId = 'CAP_CRUISE' | 'OPTICAL_FLOW' | 'ENGAGE_RTH';
+
+export interface ManualControlInput {
+  pitch: number; // -1..1 (W/S)
+  roll: number; // -1..1 (A/D)
+  yaw: number; // -1..1 (Q/E)
+  throttle: number; // -1..1 (Shift/Space)
+}
+
+export interface WingmanState {
+  id: string;
+  x: number;
+  z: number;
+  yOffset: number;
+  roll: number;
+  pitch: number;
+  yaw: number;
+  spacingM: number;
+}
 
 export type ScenarioPreset =
   | 'NOMINAL_PATROL'
@@ -94,6 +116,11 @@ export interface TelemetrySnapshot {
   vehicleMode: VehicleMode;
   flightMode: FlightMode;
   prevFlightMode: FlightMode;
+  swarmMode: SwarmMode;
+  wingmen: WingmanState[];
+  formationSpacingM: number;
+  rthActive: boolean;
+  activeMitigations: MitigationId[];
   scenario: ScenarioPreset;
   cascadeActive: boolean;
   cascadeStageLabel: string;

@@ -244,7 +244,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         </div>
 
         <div className="flight-mode-selector" role="group" aria-label="Flight Mode">
-          {(['AUTO', 'HOLD', 'SAFE_FAILSAFE'] as FlightMode[]).map((m) => (
+          {(['AUTO', 'HOLD', 'MANUAL', 'SAFE_FAILSAFE'] as FlightMode[]).map((m) => (
             <button
               key={m}
               type="button"

@@ -5,6 +5,13 @@ interface ThrusterBarsProps {
   snapshot: TelemetrySnapshot;
 }
 
+function getHeatTier(pct: number, isFailsafe: boolean): 'cool' | 'green' | 'amber' | 'hot' {
+  if (isFailsafe || pct >= 85) return 'hot';
+  if (pct >= 68) return 'amber';
+  if (pct >= 45) return 'green';
+  return 'cool';
+}
+
 export const ThrusterBars: React.FC<ThrusterBarsProps> = ({ snapshot }) => {
   const labels = VEHICLE_LABELS[snapshot.vehicleMode];
   const avgLoad =
@@ -12,6 +19,7 @@ export const ThrusterBars: React.FC<ThrusterBarsProps> = ({ snapshot }) => {
     Math.max(1, snapshot.actuators.length);
   const thrustCap = snapshot.power.thrustCapPct;
   const isCapped = thrustCap < 94;
+  const isFailsafe = snapshot.flightMode === 'SAFE_FAILSAFE';
 
   return (
     <div className="panel glass-panel thruster-panel">
@@ -56,12 +64,7 @@ export const ThrusterBars: React.FC<ThrusterBarsProps> = ({ snapshot }) => {
         }`}
       >
         {snapshot.actuators.map((act) => {
-          const levelClass =
-            act.status === 'CRITICAL'
-              ? 'bar-crit'
-              : act.status === 'HIGH'
-                ? 'bar-warn'
-                : 'bar-nom';
+          const tier = getHeatTier(act.outputPct, isFailsafe);
           return (
             <div key={act.id} className="thruster-item">
               <div className="thruster-top">
@@ -69,13 +72,13 @@ export const ThrusterBars: React.FC<ThrusterBarsProps> = ({ snapshot }) => {
                   <span className="thruster-label mono">{act.label}</span>
                   <span className="thruster-sub">{act.sublabel}</span>
                 </div>
-                <span className={`thruster-pct mono ${levelClass}-text`}>
+                <span className={`thruster-pct mono heat-${tier}-text`}>
                   {act.outputPct.toFixed(0)}%
                 </span>
               </div>
               <div className="thruster-track">
                 <div
-                  className={`thruster-fill ${levelClass}`}
+                  className={`thruster-fill heat-${tier}`}
                   style={{ width: `${Math.min(100, Math.max(0, act.outputPct))}%` }}
                 />
                 {isCapped && (
@@ -85,8 +88,8 @@ export const ThrusterBars: React.FC<ThrusterBarsProps> = ({ snapshot }) => {
                     title={`Power sag thrust limit: ${Math.round(thrustCap)}%`}
                   />
                 )}
-                <div className="thruster-tick" style={{ left: '72%' }} />
-                <div className="thruster-tick tick-crit" style={{ left: '88%' }} />
+                <div className="thruster-tick" style={{ left: '68%' }} />
+                <div className="thruster-tick tick-crit" style={{ left: '85%' }} />
               </div>
               <div className="thruster-foot mono">
                 <span>{act.rpm.toLocaleString()} RPM</span>

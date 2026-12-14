@@ -1,6 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { avionicsAudio } from '../audio/avionicsAudio';
-import { TelemetrySnapshot, VEHICLE_LABELS } from '../types/telemetry';
+import {
+  ManualControlInput,
+  SwarmMode,
+  TelemetrySnapshot,
+  VEHICLE_LABELS,
+} from '../types/telemetry';
+import { ManualJoystick } from './ManualJoystick';
 import { PiPTacticalFeed } from './PiPTacticalFeed';
 
 type CameraMode = 'CHASE' | 'ORBIT' | 'TOP-DOWN';
@@ -9,6 +15,10 @@ interface AttitudeViewportProps {
   snapshotRef: React.MutableRefObject<TelemetrySnapshot>;
   snapshot: TelemetrySnapshot;
   isReplay: boolean;
+  onChangeSwarmMode: (mode: SwarmMode) => void;
+  onAddWaypoint: (x: number, z: number) => void;
+  onEngageRth: () => void;
+  onChangeManualInput: (patch: Partial<ManualControlInput>) => void;
 }
 
 interface Vec3 {
@@ -26,7 +36,7 @@ interface ProjectedFace {
 }
 
 const DEG2RAD = Math.PI / 180;
-const WORLD_TO_3D = 0.068; // 1 meter -> 0.068 3D scene units
+const WORLD_TO_3D = 0.068;
 
 const LIGHT_DIR: Vec3 = (() => {
   const lx = 0.42;
@@ -55,6 +65,26 @@ function dot3(a: Vec3, b: Vec3): number {
 function norm3(v: Vec3): Vec3 {
   const len = Math.hypot(v.x, v.y, v.z) || 1;
   return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+function lerpRgb(
+  c1: [number, number, number],
+  c2: [number, number, number],
+  t: number
+): [number, number, number] {
+  const u = Math.max(0, Math.min(1, t));
+  return [
+    Math.round(c1[0] + (c2[0] - c1[0]) * u),
+    Math.round(c1[1] + (c2[1] - c1[1]) * u),
+    Math.round(c1[2] + (c2[2] - c1[2]) * u),
+  ];
+}
+
+function getHeatColor(pct: number, isFailsafe: boolean): string {
+  if (isFailsafe || pct >= 85) return '#FF3B30';
+  if (pct >= 68) return '#F59E0B';
+  if (pct >= 45) return '#10B981';
+  return '#22D3EE';
 }
 
 function rotateVehiclePoint(
@@ -122,7 +152,6 @@ function project3D(
   };
 }
 
-// Convert world (East X, North Z) into vehicle-local 3D coordinates rotated by camera yawView
 function worldToCameraSpace(
   wx: number,
   wz: number,
@@ -134,15 +163,14 @@ function worldToCameraSpace(
 ): Vec3 {
   const dx = (wx - vehX) * WORLD_TO_3D;
   const dz = (wz - vehZ) * WORLD_TO_3D;
-  // Rotate world delta into vehicle-heading frame (+Z forward, +X right), then apply yawView
-  const rel = rotateYawOnly({ x: dx, y: wy, z: dz }, -vehYawDeg + yawView);
-  return rel;
+  return rotateYawOnly({ x: dx, y: wy, z: dz }, -vehYawDeg + yawView);
 }
 
 function addShadedBox(
   faces: ProjectedFace[],
   min: Vec3,
   max: Vec3,
+  offset: Vec3,
   roll: number,
   pitch: number,
   yawView: number,
@@ -166,7 +194,10 @@ function addShadedBox(
     { x: max.x, y: min.y, z: max.z },
     { x: max.x - tx, y: max.y, z: max.z - tz },
     { x: min.x + tx, y: max.y, z: max.z - tz },
-  ].map((pt) => rotateVehiclePoint(pt, roll, pitch, yawView));
+  ].map((pt) => {
+    const rot = rotateVehiclePoint(pt, roll, pitch, yawView);
+    return { x: rot.x + offset.x, y: rot.y + offset.y, z: rot.z + offset.z };
+  });
 
   const pv = worldVerts.map((pt) => project3D(pt, cx, cy, scale, camElev));
 
@@ -184,10 +215,10 @@ function addShadedBox(
     const w1 = worldVerts[idx[1]];
     const w2 = worldVerts[idx[2]];
     const n = norm3(cross3(sub3(w1, w0), sub3(w2, w0)));
-    const diff = Math.max(0.15, Math.min(1, 0.36 + dot3(n, LIGHT_DIR) * 0.68));
-    const r = Math.min(255, Math.round(baseRgb[0] * diff + 12 * Math.pow(diff, 3)));
-    const g = Math.min(255, Math.round(baseRgb[1] * diff + 14 * Math.pow(diff, 3)));
-    const b = Math.min(255, Math.round(baseRgb[2] * diff + 18 * Math.pow(diff, 3)));
+    const diff = Math.max(0.15, Math.min(1, 0.38 + dot3(n, LIGHT_DIR) * 0.66));
+    const r = Math.min(255, Math.round(baseRgb[0] * diff + 16 * Math.pow(diff, 3)));
+    const g = Math.min(255, Math.round(baseRgb[1] * diff + 18 * Math.pow(diff, 3)));
+    const b = Math.min(255, Math.round(baseRgb[2] * diff + 24 * Math.pow(diff, 3)));
 
     const pts = idx.map((i) => pv[i]);
     const depth = pts.reduce((acc, p) => acc + p.depth, 0) / 4;
@@ -204,13 +235,13 @@ function addShadedBox(
 function terrainHeight(wx: number, wz: number, isUAV: boolean): number {
   if (isUAV) {
     return (
-      Math.sin(wx * 1.15) * Math.cos(wz * 0.95) * 0.24 +
-      Math.sin(wx * 2.3 + wz * 1.4) * 0.09
+      Math.sin(wx * 1.15) * Math.cos(wz * 0.95) * 0.28 +
+      Math.sin(wx * 2.3 + wz * 1.4) * 0.1
     );
   }
   return (
-    Math.sin(wx * 0.85 + 0.5) * Math.cos(wz * 0.85) * 0.2 +
-    Math.cos(wx * 1.9 - wz * 1.2) * 0.08
+    Math.sin(wx * 0.85 + 0.5) * Math.cos(wz * 0.85) * 0.24 +
+    Math.cos(wx * 1.9 - wz * 1.2) * 0.09
   );
 }
 
@@ -218,6 +249,10 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
   snapshotRef,
   snapshot,
   isReplay,
+  onChangeSwarmMode,
+  onAddWaypoint,
+  onEngageRth,
+  onChangeManualInput,
 }) => {
   const [cameraMode, setCameraMode] = useState<CameraMode>('CHASE');
   const cameraModeRef = useRef<CameraMode>('CHASE');
@@ -232,10 +267,10 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
   const lastSampleRef = useRef(0);
 
   const particlesRef = useRef(
-    Array.from({ length: 32 }, (_, i) => ({
+    Array.from({ length: 34 }, (_, i) => ({
       x: ((i * 73) % 100) / 100,
       y: ((i * 41) % 100) / 100,
-      size: 0.9 + (i % 3) * 0.55,
+      size: 0.9 + (i % 3) * 0.6,
       speed: 0.35 + (i % 5) * 0.2,
     }))
   );
@@ -280,19 +315,19 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
       const isFailsafe = s.flightMode === 'SAFE_FAILSAFE';
       const thrustCapped = s.power.thrustCapPct < 92;
 
-      const nominalAccent = isUAV ? '#E2E8F0' : '#99F6E4';
+      const nominalAccent = isUAV ? '#22D3EE' : '#2DD4BF';
       const activeAccent = isFailsafe
         ? '#FF3B30'
         : thrustCapped
           ? '#F59E0B'
           : nominalAccent;
       const wireHighlight = isFailsafe
-        ? 'rgba(255, 59, 48, 0.78)'
+        ? 'rgba(255, 59, 48, 0.85)'
         : thrustCapped
-          ? 'rgba(245, 158, 11, 0.68)'
+          ? 'rgba(245, 158, 11, 0.78)'
           : isUAV
-            ? 'rgba(226, 232, 240, 0.44)'
-            : 'rgba(94, 234, 212, 0.5)';
+            ? 'rgba(34, 211, 238, 0.65)'
+            : 'rgba(45, 212, 191, 0.72)';
 
       const avgOut =
         s.actuators.reduce((acc, a) => acc + a.outputPct, 0) /
@@ -315,8 +350,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
       const cy = isWide ? h * 0.41 : h * 0.47;
       const modelScale = Math.min(w * (isWide ? 0.56 : 0.9), h * 0.82) * 1.16;
 
-      // 1. Matte Obsidian / Deep Subsea Background
-      ctx.fillStyle = isUAV ? '#05070A' : '#03080D';
+      // 1. Vibrant Obsidian + Aerospace Horizon Gradient
+      ctx.fillStyle = isUAV ? '#05070A' : '#020912';
       ctx.fillRect(0, 0, w, h);
 
       ctx.save();
@@ -326,42 +361,42 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
 
       const upperGrad = ctx.createLinearGradient(0, -h, 0, pitchPx);
       if (isUAV) {
-        upperGrad.addColorStop(0, '#05070A');
-        upperGrad.addColorStop(1, '#0C121D');
+        upperGrad.addColorStop(0, '#05070E');
+        upperGrad.addColorStop(1, '#111833');
       } else {
-        upperGrad.addColorStop(0, '#020A10');
-        upperGrad.addColorStop(1, '#061D28');
+        upperGrad.addColorStop(0, '#020814');
+        upperGrad.addColorStop(1, '#06273B');
       }
       ctx.fillStyle = upperGrad;
       ctx.fillRect(-w * 1.6, -h * 1.6, w * 3.2, h * 1.6 + pitchPx);
 
       const lowerGrad = ctx.createLinearGradient(0, pitchPx, 0, h);
       if (isUAV) {
-        lowerGrad.addColorStop(0, '#080B11');
-        lowerGrad.addColorStop(1, '#040609');
+        lowerGrad.addColorStop(0, '#090D1A');
+        lowerGrad.addColorStop(1, '#04060A');
       } else {
-        lowerGrad.addColorStop(0, '#04141B');
-        lowerGrad.addColorStop(1, '#02060A');
+        lowerGrad.addColorStop(0, '#031926');
+        lowerGrad.addColorStop(1, '#02060C');
       }
       ctx.fillStyle = lowerGrad;
       ctx.fillRect(-w * 1.6, pitchPx, w * 3.2, h * 1.6);
 
       if (camMode !== 'TOP-DOWN') {
         ctx.strokeStyle = isFailsafe
-          ? 'rgba(255, 59, 48, 0.32)'
+          ? 'rgba(255, 59, 48, 0.42)'
           : isUAV
-            ? 'rgba(148, 163, 184, 0.16)'
-            : 'rgba(94, 234, 212, 0.22)';
+            ? 'rgba(34, 211, 238, 0.25)'
+            : 'rgba(45, 212, 191, 0.3)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(-w * 0.55, pitchPx);
         ctx.lineTo(w * 0.55, pitchPx);
         ctx.stroke();
 
-        // Crisp Fighter-Jet PFD Pitch Ladder
+        // Crisp PFD Pitch Ladder
         ctx.font = '500 9px "JetBrains Mono", monospace';
-        ctx.fillStyle = 'rgba(241, 245, 249, 0.44)';
-        ctx.strokeStyle = 'rgba(241, 245, 249, 0.2)';
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.5)';
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.24)';
         ctx.lineWidth = 1;
         for (const deg of [-20, -10, 10, 20]) {
           const yOff = pitchPx - deg * 2.8;
@@ -384,7 +419,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
       }
       ctx.restore();
 
-      // Atmospheric / Underwater particulate field
+      // Atmospheric / Bioluminescent particulate field
       {
         const relAng = ((s.disturbance.headingDeg - s.attitude.yaw - 90) * Math.PI) / 180;
         const dx = Math.cos(relAng);
@@ -397,16 +432,16 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           const sx = pxNorm * w;
           const sy = 36 + pyNorm * (h - 36);
           ctx.fillStyle = isUAV
-            ? 'rgba(148, 163, 184, 0.12)'
-            : 'rgba(94, 234, 212, 0.22)';
+            ? 'rgba(125, 211, 252, 0.16)'
+            : 'rgba(103, 232, 249, 0.3)';
           ctx.beginPath();
-          ctx.arc(sx, sy, isUAV ? p.size * 0.6 : p.size, 0, Math.PI * 2);
+          ctx.arc(sx, sy, isUAV ? p.size * 0.65 : p.size, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
       }
 
-      // 2. 3D Topographic Contour Terrain Mesh (UAV) / Volumetric Seabed Contour Grid (ROV)
+      // 2. Elevation-Colored 3D Hypsometric Topographic / Bioluminescent Seabed Mesh
       const terrainBaseY = -1.05;
       {
         const cols = 12;
@@ -443,7 +478,22 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             const p2 = gridPts[r + 1][c + 1];
             const p3 = gridPts[r + 1][c];
             const avgH = (p0.hVal + p1.hVal + p2.hVal + p3.hVal) * 0.25;
-            const ridgeAlpha = Math.max(0.03, Math.min(0.18, 0.08 + avgH * 0.25));
+            const normH = Math.max(0, Math.min(1, (avgH + 0.32) / 0.64));
+
+            let rgb: [number, number, number];
+            if (isUAV) {
+              // Deep Indigo/Cobalt -> Electric Teal/Emerald -> Warm Amber/Coral ridges
+              rgb =
+                normH < 0.5
+                  ? lerpRgb([30, 27, 115], [16, 185, 129], normH * 2)
+                  : lerpRgb([16, 185, 129], [245, 130, 56], (normH - 0.5) * 2);
+            } else {
+              // Bioluminescent Ocean: Deep Navy -> Electric Cyan -> Neon Aqua
+              rgb =
+                normH < 0.5
+                  ? lerpRgb([10, 32, 84], [6, 182, 212], normH * 2)
+                  : lerpRgb([6, 182, 212], [94, 234, 212], (normH - 0.5) * 2);
+            }
 
             ctx.beginPath();
             ctx.moveTo(p0.x, p0.y);
@@ -452,22 +502,18 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             ctx.lineTo(p3.x, p3.y);
             ctx.closePath();
 
-            ctx.fillStyle = isUAV
-              ? `rgba(148, 163, 184, ${ridgeAlpha * 0.22})`
-              : `rgba(45, 212, 191, ${ridgeAlpha * 0.34})`;
+            ctx.fillStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${0.12 + normH * 0.14})`;
             ctx.fill();
 
-            ctx.strokeStyle = isUAV
-              ? `rgba(148, 163, 184, ${ridgeAlpha})`
-              : `rgba(94, 234, 212, ${ridgeAlpha * 1.15})`;
-            ctx.lineWidth = 0.75;
+            ctx.strokeStyle = `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${0.28 + normH * 0.25})`;
+            ctx.lineWidth = 0.85;
             ctx.stroke();
           }
         }
         ctx.restore();
       }
 
-      // 3. Geofence Perimeter Ring, Mission Trajectory Spline & Floating Waypoints
+      // 3. Geofence Perimeter Ring, Mission Spline & Floating Waypoints
       {
         const fenceR = s.geofenceRadiusM;
         ctx.save();
@@ -489,13 +535,12 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         }
         ctx.setLineDash([7, 5]);
         ctx.strokeStyle = isUAV
-          ? 'rgba(148, 163, 184, 0.28)'
-          : 'rgba(94, 234, 212, 0.3)';
-        ctx.lineWidth = 1.2;
+          ? 'rgba(56, 189, 248, 0.36)'
+          : 'rgba(45, 212, 191, 0.42)';
+        ctx.lineWidth = 1.3;
         ctx.stroke();
         ctx.setLineDash([]);
 
-        // Glowing 3D Mission Trajectory Spline connecting Waypoints
         const wps = s.waypoints;
         if (wps.length > 1) {
           ctx.beginPath();
@@ -514,13 +559,14 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             if (i === 0) ctx.moveTo(pr.x, pr.y);
             else ctx.lineTo(pr.x, pr.y);
           }
-          ctx.strokeStyle = isUAV
-            ? 'rgba(226, 232, 240, 0.25)'
-            : 'rgba(94, 234, 212, 0.28)';
-          ctx.lineWidth = 1.6;
+          ctx.strokeStyle = s.rthActive
+            ? 'rgba(245, 158, 11, 0.52)'
+            : isUAV
+              ? 'rgba(34, 211, 238, 0.38)'
+              : 'rgba(45, 212, 191, 0.42)';
+          ctx.lineWidth = 1.8;
           ctx.stroke();
 
-          // Floating Waypoint Markers & Vertical Stems
           ctx.font = '600 8.5px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           wps.forEach((wp, idx) => {
@@ -542,7 +588,6 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
               s.attitude.yaw,
               yawView
             );
-            // Skip markers way behind camera
             if (topCam.z < -2.6) return;
 
             const topP = project3D(topCam, cx, cy, modelScale, camElev);
@@ -552,10 +597,10 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
               ? '#10B981'
               : wp.id === 'HOME'
                 ? '#F59E0B'
-                : 'rgba(226, 232, 240, 0.68)';
+                : '#38BDF8';
 
             ctx.strokeStyle = wpColor;
-            ctx.lineWidth = 1;
+            ctx.lineWidth = 1.1;
             ctx.setLineDash([2, 2]);
             ctx.beginPath();
             ctx.moveTo(topP.x, topP.y);
@@ -563,13 +608,12 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             ctx.stroke();
             ctx.setLineDash([]);
 
-            // Floating diamond
             ctx.fillStyle = wpColor;
             ctx.beginPath();
-            ctx.moveTo(topP.x, topP.y - 4.5);
-            ctx.lineTo(topP.x + 4.5, topP.y);
-            ctx.lineTo(topP.x, topP.y + 4.5);
-            ctx.lineTo(topP.x - 4.5, topP.y);
+            ctx.moveTo(topP.x, topP.y - 4.8);
+            ctx.lineTo(topP.x + 4.8, topP.y);
+            ctx.lineTo(topP.x, topP.y + 4.8);
+            ctx.lineTo(topP.x - 4.8, topP.y);
             ctx.closePath();
             ctx.fill();
 
@@ -584,10 +628,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
       if (s.obstacle.active) {
         const obs = s.obstacle;
         const obsPulse = 1 + Math.sin(s.missionElapsedSec * 6.5) * 0.08;
-        const r3d = obs.radiusM * WORLD_TO_3D * obsPulse;
 
         ctx.save();
-        // Base & top rings of pulsing red hazard cylinder
         for (const ringY of [terrainBaseY + 0.05, 0.25]) {
           ctx.beginPath();
           for (let i = 0; i <= 24; i++) {
@@ -605,13 +647,12 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             if (i === 0) ctx.moveTo(pr.x, pr.y);
             else ctx.lineTo(pr.x, pr.y);
           }
-          ctx.fillStyle = 'rgba(255, 59, 48, 0.14)';
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.16)';
           ctx.fill();
-          ctx.strokeStyle = 'rgba(255, 59, 48, 0.85)';
-          ctx.lineWidth = 1.5;
+          ctx.strokeStyle = 'rgba(244, 63, 94, 0.9)';
+          ctx.lineWidth = 1.6;
           ctx.stroke();
         }
-        void r3d;
 
         const centerObs = project3D(
           worldToCameraSpace(
@@ -629,7 +670,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           camElev
         );
         ctx.font = '700 9px "JetBrains Mono", monospace';
-        ctx.fillStyle = '#FF3B30';
+        ctx.fillStyle = '#FB7185';
         ctx.textAlign = 'center';
         ctx.fillText(
           obs.rerouting ? 'HAZARD // REROUTING' : `HAZARD ${obs.distanceM.toFixed(0)}m`,
@@ -637,7 +678,6 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           centerObs.y
         );
 
-        // Glowing Avoidance Arc
         if (obs.avoidanceArc.length > 1) {
           ctx.beginPath();
           obs.avoidanceArc.forEach((ap, idx) => {
@@ -655,15 +695,15 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             else ctx.lineTo(pr.x, pr.y);
           });
           ctx.setLineDash([5, 4]);
-          ctx.strokeStyle = '#10B981';
-          ctx.lineWidth = 2.1;
+          ctx.strokeStyle = '#34D399';
+          ctx.lineWidth = 2.2;
           ctx.stroke();
           ctx.setLineDash([]);
         }
         ctx.restore();
       }
 
-      // 5. Volumetric LiDAR Scan Frustum (UAV) or Forward Multibeam Sonar Fan (ROV)
+      // 5. Volumetric Scan Cone + Live Color-Coded LiDAR Point Cloud on Terrain
       {
         const sensorOrigin = project3D(
           rotateVehiclePoint({ x: 0, y: -0.04, z: 0.45 }, s.attitude.roll, s.attitude.pitch, yawView),
@@ -675,7 +715,6 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
 
         ctx.save();
         if (isUAV) {
-          // Downward-angled LiDAR / Optical volumetric frustum sweeping onto terrain
           const sweep = Math.sin(s.missionElapsedSec * 2.4) * 0.25;
           const corners = [
             { x: -0.68, y: terrainBaseY + 0.08, z: 0.9 + sweep },
@@ -686,8 +725,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             project3D(rotateYawOnly(c, yawView), cx, cy, modelScale, camElev)
           );
 
-          ctx.fillStyle = 'rgba(226, 232, 240, 0.06)';
-          ctx.strokeStyle = 'rgba(226, 232, 240, 0.24)';
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.06)';
+          ctx.strokeStyle = 'rgba(34, 211, 238, 0.28)';
           ctx.lineWidth = 1;
           for (let i = 0; i < 4; i++) {
             const c1 = corners[i];
@@ -703,18 +742,17 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             ctx.lineTo(c1.x, c1.y);
             ctx.stroke();
           }
-          // Ground scan footprint polygon
+
           ctx.beginPath();
           corners.forEach((c, idx) =>
             idx === 0 ? ctx.moveTo(c.x, c.y) : ctx.lineTo(c.x, c.y)
           );
           ctx.closePath();
-          ctx.fillStyle = 'rgba(16, 185, 129, 0.1)';
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.08)';
           ctx.fill();
           ctx.strokeStyle = 'rgba(16, 185, 129, 0.45)';
           ctx.stroke();
         } else {
-          // ROV Forward-Looking Multibeam Sonar Fan
           const fanPts: Array<{ x: number; y: number }> = [sensorOrigin];
           for (let i = -5; i <= 5; i++) {
             const ang = (i / 5) * 0.58;
@@ -733,16 +771,44 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)
           );
           ctx.closePath();
-          ctx.fillStyle = 'rgba(94, 234, 212, 0.1)';
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.1)';
           ctx.fill();
-          ctx.strokeStyle = 'rgba(94, 234, 212, 0.42)';
+          ctx.strokeStyle = 'rgba(45, 212, 191, 0.5)';
           ctx.lineWidth = 1;
           ctx.stroke();
+        }
+
+        // Animated Multi-Color LiDAR / Sonar Return Point Cloud
+        const sweepZ = Math.sin(s.missionElapsedSec * 2.4) * 0.25;
+        for (let row = 0; row < 5; row++) {
+          for (let col = 0; col < 7; col++) {
+            const lx = -0.62 + (col / 6) * 1.24 + Math.sin(s.missionElapsedSec * 6 + row) * 0.03;
+            const lz = 0.85 + (row / 4) * 0.82 + sweepZ;
+            const wx = lx + s.position.x * WORLD_TO_3D;
+            const wz = lz + s.position.z * WORLD_TO_3D;
+            const hVal = terrainHeight(wx, wz, isUAV);
+            const ptCam = rotateYawOnly(
+              { x: lx, y: terrainBaseY + hVal + 0.04, z: lz },
+              yawView
+            );
+            const pr = project3D(ptCam, cx, cy, modelScale, camElev);
+
+            // Determine return color: magenta/red near hazard, amber on slope, emerald on clear ground
+            let dotCol = '#34D399';
+            if (Math.abs(hVal) > 0.15) dotCol = '#FBBF24';
+            if (s.obstacle.active && s.obstacle.distanceM < 24 && row >= 2 && col >= 2 && col <= 4) {
+              dotCol = '#F43F5E';
+            }
+            ctx.fillStyle = dotCol;
+            ctx.beginPath();
+            ctx.arc(pr.x, pr.y, 1.9, 0, Math.PI * 2);
+            ctx.fill();
+          }
         }
         ctx.restore();
       }
 
-      // 6. Glowing 3D Flight-Path Ribbon Trail behind the vehicle
+      // 6. Glowing 3D Flight-Path Ribbon Trail
       {
         if (s.missionElapsedSec - lastSampleRef.current >= 0.06) {
           lastSampleRef.current = s.missionElapsedSec;
@@ -807,11 +873,11 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
               camElev
             );
             ctx.strokeStyle = isFailsafe
-              ? `rgba(255, 59, 48, ${ageNorm * 0.55})`
+              ? `rgba(255, 59, 48, ${ageNorm * 0.7})`
               : isUAV
-                ? `rgba(226, 232, 240, ${ageNorm * 0.42})`
-                : `rgba(94, 234, 212, ${ageNorm * 0.48})`;
-            ctx.lineWidth = 1.2 + ageNorm * 3.5;
+                ? `rgba(34, 211, 238, ${ageNorm * 0.62})`
+                : `rgba(45, 212, 191, ${ageNorm * 0.65})`;
+            ctx.lineWidth = 1.4 + ageNorm * 3.8;
             ctx.beginPath();
             ctx.moveTo(pPrev.x, pPrev.y);
             ctx.lineTo(pCurr.x, pCurr.y);
@@ -833,12 +899,12 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         const pulse = 1 + Math.sin(s.missionElapsedSec * 5.2) * 0.06;
         const ringColor =
           s.nav.lockState === 'LOST'
-            ? 'rgba(255, 59, 48, 0.8)'
-            : 'rgba(245, 158, 11, 0.72)';
+            ? 'rgba(255, 59, 48, 0.85)'
+            : 'rgba(245, 158, 11, 0.78)';
         const fillColor =
           s.nav.lockState === 'LOST'
-            ? 'rgba(255, 59, 48, 0.08)'
-            : 'rgba(245, 158, 11, 0.07)';
+            ? 'rgba(255, 59, 48, 0.1)'
+            : 'rgba(245, 158, 11, 0.08)';
 
         const ringPts: Array<{ x: number; y: number }> = [];
         for (let i = 0; i < 36; i++) {
@@ -867,7 +933,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         ctx.fill();
         ctx.setLineDash([6, 4]);
         ctx.strokeStyle = ringColor;
-        ctx.lineWidth = 1.6;
+        ctx.lineWidth = 1.7;
         ctx.stroke();
         ctx.setLineDash([]);
 
@@ -886,7 +952,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             else ctx.lineTo(pr.x, pr.y);
           });
           ctx.strokeStyle = ringColor;
-          ctx.lineWidth = 1.8;
+          ctx.lineWidth = 1.9;
           ctx.stroke();
 
           const head = trail[trail.length - 1];
@@ -899,13 +965,101 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           );
           ctx.fillStyle = s.nav.lockState === 'LOST' ? '#FF3B30' : '#F59E0B';
           ctx.beginPath();
-          ctx.arc(headPr.x, headPr.y, 3.5, 0, Math.PI * 2);
+          ctx.arc(headPr.x, headPr.y, 3.6, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.restore();
       }
 
-      // 8. Failsafe Containment Halo & Vertical Recovery Vector
+      // 8. SWARM x3 Autonomous Wingmen + Glowing Mesh-Link Beams
+      if (s.swarmMode === 'SWARM_X3' && s.wingmen.length > 0) {
+        const leadProj = project3D({ x: 0, y: 0, z: 0 }, cx, cy, modelScale, camElev);
+        const wmProjs: Array<{ x: number; y: number; id: string }> = [];
+        const wmFaces: ProjectedFace[] = [];
+
+        s.wingmen.forEach((wm) => {
+          const offset = worldToCameraSpace(
+            wm.x,
+            wm.z,
+            wm.yOffset,
+            s.position.x,
+            s.position.z,
+            s.attitude.yaw,
+            yawView
+          );
+          const pr = project3D(offset, cx, cy, modelScale, camElev);
+          wmProjs.push({ x: pr.x, y: pr.y, id: wm.id });
+
+          addShadedBox(
+            wmFaces,
+            { x: -0.14, y: -0.05, z: -0.19 },
+            { x: 0.14, y: 0.06, z: 0.2 },
+            offset,
+            wm.roll,
+            wm.pitch,
+            yawView,
+            cx,
+            cy,
+            modelScale,
+            camElev,
+            isUAV ? [45, 65, 95] : [20, 88, 96],
+            '#A855F7',
+            0.8
+          );
+        });
+
+        // Glowing Cyan / Violet Inter-Vehicle Mesh-Link Laser Beams
+        ctx.save();
+        for (const wp of wmProjs) {
+          const beamGrad = ctx.createLinearGradient(leadProj.x, leadProj.y, wp.x, wp.y);
+          beamGrad.addColorStop(0, 'rgba(34, 211, 238, 0.85)');
+          beamGrad.addColorStop(1, 'rgba(168, 85, 247, 0.85)');
+          ctx.strokeStyle = beamGrad;
+          ctx.lineWidth = 1.6;
+          ctx.setLineDash([4, 3]);
+          ctx.beginPath();
+          ctx.moveTo(leadProj.x, leadProj.y);
+          ctx.lineTo(wp.x, wp.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        if (wmProjs.length === 2) {
+          ctx.strokeStyle = 'rgba(168, 85, 247, 0.45)';
+          ctx.lineWidth = 1.1;
+          ctx.setLineDash([3, 4]);
+          ctx.beginPath();
+          ctx.moveTo(wmProjs[0].x, wmProjs[0].y);
+          ctx.lineTo(wmProjs[1].x, wmProjs[1].y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+        ctx.restore();
+
+        wmFaces.sort((a, b) => a.depth - b.depth);
+        for (const face of wmFaces) {
+          ctx.beginPath();
+          face.pts.forEach((pt, idx) =>
+            idx === 0 ? ctx.moveTo(pt.x, pt.y) : ctx.lineTo(pt.x, pt.y)
+          );
+          ctx.closePath();
+          ctx.fillStyle = face.fill;
+          ctx.fill();
+          ctx.strokeStyle = face.stroke;
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+
+        ctx.save();
+        ctx.font = '600 8px "JetBrains Mono", monospace';
+        ctx.fillStyle = '#C084FC';
+        ctx.textAlign = 'center';
+        wmProjs.forEach((wp) => {
+          ctx.fillText(wp.id, wp.x, wp.y - 14);
+        });
+        ctx.restore();
+      }
+
+      // 9. Failsafe Containment Halo & Vertical Recovery Vector
       if (isFailsafe) {
         const fsPulse = 1 + Math.sin(s.missionElapsedSec * 7) * 0.07;
         ctx.save();
@@ -927,15 +1081,15 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           else ctx.lineTo(pt.x, pt.y);
         }
         ctx.closePath();
-        ctx.strokeStyle = 'rgba(255, 59, 48, 0.88)';
-        ctx.lineWidth = 1.9;
+        ctx.strokeStyle = 'rgba(255, 59, 48, 0.9)';
+        ctx.lineWidth = 2;
         ctx.stroke();
 
         const dirY = isUAV ? -1 : 1;
         const aStart = project3D({ x: 1.26, y: 0.14 * -dirY, z: 0 }, cx, cy, modelScale, camElev);
         const aEnd = project3D({ x: 1.26, y: 0.62 * dirY, z: 0 }, cx, cy, modelScale, camElev);
         ctx.strokeStyle = '#FF3B30';
-        ctx.lineWidth = 2.2;
+        ctx.lineWidth = 2.4;
         ctx.beginPath();
         ctx.moveTo(aStart.x, aStart.y);
         ctx.lineTo(aEnd.x, aEnd.y);
@@ -951,7 +1105,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         ctx.restore();
       }
 
-      // 9. Animated 3D Wind / Current Vector Arrow
+      // 10. Animated 3D Wind / Current Vector Arrow
       {
         const relAng = ((s.disturbance.headingDeg - s.attitude.yaw) * Math.PI) / 180;
         const dirX = Math.sin(relAng);
@@ -961,8 +1115,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           s.disturbance.gustFactor > 0.6
             ? '#F59E0B'
             : isUAV
-              ? 'rgba(226, 232, 240, 0.72)'
-              : '#5EEAD4';
+              ? '#38BDF8'
+              : '#2DD4BF';
 
         const tail = project3D(
           rotateYawOnly({ x: -dirX * vecLength, y: -0.48, z: -dirZ * vecLength }, yawView),
@@ -981,8 +1135,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
 
         ctx.save();
         ctx.strokeStyle = arrowColor;
-        ctx.lineWidth = 1.8 + s.disturbance.gustFactor * 1.6;
-        ctx.globalAlpha = 0.82;
+        ctx.lineWidth = 2 + s.disturbance.gustFactor * 1.8;
+        ctx.globalAlpha = 0.85;
         ctx.beginPath();
         ctx.moveTo(tail.x, tail.y);
         ctx.lineTo(tip.x, tip.y);
@@ -1006,19 +1160,19 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         const tFlow = flowPhaseRef.current % 1;
         const fx = tail.x + (tip.x - tail.x) * tFlow;
         const fy = tail.y + (tip.y - tail.y) * tFlow;
-        ctx.fillStyle = '#F1F5F9';
+        ctx.fillStyle = '#F8FAFC';
         ctx.beginPath();
-        ctx.arc(fx, fy, 2.4, 0, Math.PI * 2);
+        ctx.arc(fx, fy, 2.6, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       }
 
-      // 10. Fighter-Jet Roll Bank Arc
+      // 11. Roll Bank Arc
       if (camMode !== 'TOP-DOWN') {
         const arcR = Math.min(w * 0.22, h * 0.32);
         ctx.save();
         ctx.translate(cx, cy);
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.25)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(0, 0, arcR, -Math.PI * 0.72, -Math.PI * 0.28);
@@ -1037,7 +1191,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         ctx.arc(
           Math.cos(rollRad) * (arcR + 2),
           Math.sin(rollRad) * (arcR + 2),
-          3.2,
+          3.4,
           0,
           Math.PI * 2
         );
@@ -1045,8 +1199,9 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         ctx.restore();
       }
 
-      // 11. Sleek Shaded Carbon-Fiber / Dark-Metallic 3D Vehicle
+      // 12. Lead Shaded Carbon-Fiber / Dark-Metallic 3D Vehicle
       const faces: ProjectedFace[] = [];
+      const zeroOffset = { x: 0, y: 0, z: 0 };
       if (isUAV) {
         for (const sx of [-0.23, 0.23]) {
           const pA = project3D(
@@ -1063,8 +1218,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             modelScale,
             camElev
           );
-          ctx.strokeStyle = '#334155';
-          ctx.lineWidth = 2.4;
+          ctx.strokeStyle = '#38BDF8';
+          ctx.lineWidth = 2.2;
           ctx.beginPath();
           ctx.moveTo(pA.x, pA.y);
           ctx.lineTo(pB.x, pB.y);
@@ -1075,6 +1230,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           faces,
           { x: -0.25, y: -0.09, z: -0.36 },
           { x: 0.25, y: 0.06, z: 0.38 },
+          zeroOffset,
           s.attitude.roll,
           s.attitude.pitch,
           yawView,
@@ -1082,7 +1238,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           cy,
           modelScale,
           camElev,
-          [34, 44, 58],
+          [34, 46, 66],
           wireHighlight,
           0.92
         );
@@ -1090,6 +1246,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           faces,
           { x: -0.19, y: 0.06, z: -0.26 },
           { x: 0.19, y: 0.15, z: 0.28 },
+          zeroOffset,
           s.attitude.roll,
           s.attitude.pitch,
           yawView,
@@ -1097,7 +1254,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           cy,
           modelScale,
           camElev,
-          [54, 68, 86],
+          [56, 74, 102],
           wireHighlight,
           0.74
         );
@@ -1105,6 +1262,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           faces,
           { x: -0.12, y: -0.05, z: 0.38 },
           { x: 0.12, y: 0.07, z: 0.56 },
+          zeroOffset,
           s.attitude.roll,
           s.attitude.pitch,
           yawView,
@@ -1112,7 +1270,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           cy,
           modelScale,
           camElev,
-          [72, 88, 110],
+          [74, 102, 134],
           activeAccent,
           0.76
         );
@@ -1121,6 +1279,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           faces,
           { x: -0.36, y: -0.22, z: -0.46 },
           { x: 0.36, y: 0.04, z: 0.46 },
+          zeroOffset,
           s.attitude.roll,
           s.attitude.pitch,
           yawView,
@@ -1128,14 +1287,15 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           cy,
           modelScale,
           camElev,
-          [26, 36, 48],
-          'rgba(148, 163, 184, 0.45)',
+          [26, 40, 56],
+          'rgba(56, 189, 248, 0.55)',
           0.96
         );
         addShadedBox(
           faces,
           { x: -0.34, y: 0.05, z: -0.44 },
           { x: 0.34, y: 0.28, z: 0.44 },
+          zeroOffset,
           s.attitude.roll,
           s.attitude.pitch,
           yawView,
@@ -1143,7 +1303,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           cy,
           modelScale,
           camElev,
-          [32, 92, 94],
+          [24, 108, 118],
           wireHighlight,
           0.84
         );
@@ -1151,6 +1311,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           faces,
           { x: -0.15, y: -0.09, z: 0.46 },
           { x: 0.15, y: 0.11, z: 0.6 },
+          zeroOffset,
           s.attitude.roll,
           s.attitude.pitch,
           yawView,
@@ -1158,7 +1319,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           cy,
           modelScale,
           camElev,
-          [60, 110, 128],
+          [60, 128, 148],
           activeAccent,
           0.75
         );
@@ -1204,15 +1365,9 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         for (const item of armItems) {
           const act = s.actuators[item.idx];
           const out = act?.outputPct ?? 50;
-          const isClampedWarn = thrustCapped && out >= s.power.thrustCapPct - 4;
-          const color =
-            act?.status === 'CRITICAL' || isFailsafe
-              ? '#FF3B30'
-              : act?.status === 'HIGH' || isClampedWarn
-                ? '#F59E0B'
-                : '#E2E8F0';
+          const color = getHeatColor(out, isFailsafe);
 
-          // Dynamic ground downwash glow ring under rotor
+          // Ground downwash glow ring matching rotor heatmap color
           const washPt = project3D(
             rotateYawOnly(
               { x: item.pos.x, y: terrainBaseY + 0.06, z: item.pos.z },
@@ -1225,19 +1380,15 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           );
           const washR = 9 + (out / 100) * 10;
           ctx.save();
-          ctx.strokeStyle =
-            color === '#FF3B30'
-              ? 'rgba(255, 59, 48, 0.28)'
-              : color === '#F59E0B'
-                ? 'rgba(245, 158, 11, 0.25)'
-                : 'rgba(226, 232, 240, 0.14)';
-          ctx.lineWidth = 1.2;
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = 0.28;
+          ctx.lineWidth = 1.4;
           ctx.beginPath();
           ctx.ellipse(washPt.x, washPt.y, washR, washR * 0.45, 0, 0, Math.PI * 2);
           ctx.stroke();
           ctx.restore();
 
-          ctx.strokeStyle = '#475569';
+          ctx.strokeStyle = '#64748B';
           ctx.lineWidth = 3.4;
           ctx.beginPath();
           ctx.moveTo(centerProj.x, centerProj.y);
@@ -1288,13 +1439,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             coneTip.x,
             coneTip.y
           );
-          const plumeRgba =
-            color === '#FF3B30'
-              ? 'rgba(255, 59, 48, 0.35)'
-              : color === '#F59E0B'
-                ? 'rgba(245, 158, 11, 0.32)'
-                : 'rgba(148, 163, 184, 0.22)';
-          coneGrad.addColorStop(0, plumeRgba);
+          coneGrad.addColorStop(0, `${color}66`);
           coneGrad.addColorStop(1, 'rgba(0,0,0,0)');
           ctx.fillStyle = coneGrad;
           ctx.beginPath();
@@ -1325,15 +1470,10 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           ctx.beginPath();
           discPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
           ctx.closePath();
-          ctx.fillStyle =
-            color === '#FF3B30'
-              ? 'rgba(255, 59, 48, 0.16)'
-              : color === '#F59E0B'
-                ? 'rgba(245, 158, 11, 0.14)'
-                : 'rgba(226, 232, 240, 0.08)';
+          ctx.fillStyle = `${color}22`;
           ctx.fill();
           ctx.strokeStyle = color;
-          ctx.lineWidth = isClampedWarn || isFailsafe ? 1.9 : 1.15;
+          ctx.lineWidth = 1.7;
           ctx.stroke();
 
           for (const offset of [0, Math.PI / 2]) {
@@ -1373,8 +1513,8 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
               modelScale,
               camElev
             );
-            ctx.strokeStyle = 'rgba(241, 245, 249, 0.55)';
-            ctx.lineWidth = 1.25;
+            ctx.strokeStyle = 'rgba(241, 245, 249, 0.65)';
+            ctx.lineWidth = 1.3;
             ctx.beginPath();
             ctx.moveTo(b1.x, b1.y);
             ctx.lineTo(b2.x, b2.y);
@@ -1411,32 +1551,21 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         for (const item of tItems) {
           const act = s.actuators[item.idx];
           const out = act?.outputPct ?? 30;
-          const isClampedWarn = thrustCapped && out >= s.power.thrustCapPct - 4;
-          const color =
-            act?.status === 'CRITICAL' || isFailsafe
-              ? '#FF3B30'
-              : act?.status === 'HIGH' || isClampedWarn
-                ? '#F59E0B'
-                : '#5EEAD4';
+          const color = getHeatColor(out, isFailsafe);
           const r = 10 + (out / 100) * 6;
 
           ctx.beginPath();
           ctx.arc(item.proj.x, item.proj.y, r, 0, Math.PI * 2);
-          ctx.fillStyle =
-            color === '#FF3B30'
-              ? 'rgba(255, 59, 48, 0.2)'
-              : color === '#F59E0B'
-                ? 'rgba(245, 158, 11, 0.16)'
-                : 'rgba(94, 234, 212, 0.12)';
+          ctx.fillStyle = `${color}26`;
           ctx.fill();
           ctx.strokeStyle = color;
-          ctx.lineWidth = isClampedWarn || isFailsafe ? 2 : 1.4;
+          ctx.lineWidth = 1.7;
           ctx.stroke();
 
           for (const offset of [0, Math.PI / 2]) {
             const ang =
               rotorPhaseRef.current * (item.idx % 2 === 0 ? 1 : -1) + offset;
-            ctx.strokeStyle = 'rgba(241, 245, 249, 0.65)';
+            ctx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
             ctx.lineWidth = 1.25;
             ctx.beginPath();
             ctx.moveTo(
@@ -1457,7 +1586,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         }
       }
 
-      // 12. Nose Heading Vector
+      // 13. Nose Heading Vector
       const noseBase = project3D(
         rotateVehiclePoint({ x: 0, y: 0, z: 0.56 }, s.attitude.roll, s.attitude.pitch, yawView),
         cx,
@@ -1473,23 +1602,22 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         camElev
       );
       ctx.strokeStyle = activeAccent;
-      ctx.lineWidth = 1.8;
+      ctx.lineWidth = 2;
       ctx.beginPath();
       ctx.moveTo(noseBase.x, noseBase.y);
       ctx.lineTo(noseTip.x, noseTip.y);
       ctx.stroke();
 
-      // 13. Fighter-Jet PFD Velocity & Altitude/Depth Tapes flanking central PFD
+      // 14. Fighter-Jet PFD Velocity & Altitude/Depth Tapes
       if (camMode !== 'TOP-DOWN') {
         const tapeH = 144;
         const tapeTop = cy - tapeH * 0.5;
         const spdX = Math.max(14, cx - 210);
         const altX = cx + 160;
 
-        // Left Velocity Tape
         ctx.save();
-        ctx.fillStyle = 'rgba(7, 10, 15, 0.72)';
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+        ctx.fillStyle = 'rgba(7, 10, 15, 0.75)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.25)';
         ctx.fillRect(spdX, tapeTop, 46, tapeH);
         ctx.strokeRect(spdX, tapeTop, 46, tapeH);
 
@@ -1504,7 +1632,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         for (let v = Math.floor(spdCenter - 6); v <= Math.ceil(spdCenter + 6); v += 2) {
           if (v < 0) continue;
           const y = cy - (v - spdCenter) * pxPerUnitSpd;
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+          ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
           ctx.beginPath();
           ctx.moveTo(spdX + 36, y);
           ctx.lineTo(spdX + 46, y);
@@ -1523,14 +1651,13 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
         ctx.textAlign = 'center';
         ctx.fillText(`${s.groundSpeed.toFixed(1)}`, spdX + 25, cy + 3.5);
         ctx.font = '600 7.5px "JetBrains Mono", monospace';
-        ctx.fillStyle = '#64748B';
+        ctx.fillStyle = '#38BDF8';
         ctx.fillText('M/S', spdX + 23, tapeTop - 5);
 
-        // Right Altitude / Depth Tape
         if (altX < (isWide ? w - 456 : w - 58)) {
           ctx.save();
-          ctx.fillStyle = 'rgba(7, 10, 15, 0.72)';
-          ctx.strokeStyle = 'rgba(148, 163, 184, 0.22)';
+          ctx.fillStyle = 'rgba(7, 10, 15, 0.75)';
+          ctx.strokeStyle = 'rgba(245, 158, 11, 0.25)';
           ctx.fillRect(altX, tapeTop, 48, tapeH);
           ctx.strokeRect(altX, tapeTop, 48, tapeH);
 
@@ -1549,7 +1676,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             const y = isUAV
               ? cy - (m - altCenter) * pxPerM
               : cy + (m - altCenter) * pxPerM;
-            ctx.strokeStyle = 'rgba(148, 163, 184, 0.4)';
+            ctx.strokeStyle = 'rgba(148, 163, 184, 0.45)';
             ctx.beginPath();
             ctx.moveTo(altX, y);
             ctx.lineTo(altX + 9, y);
@@ -1561,7 +1688,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           const tgtY = isUAV
             ? cy - (s.targetVerticalPos - altCenter) * pxPerM
             : cy + (s.targetVerticalPos - altCenter) * pxPerM;
-          ctx.fillStyle = activeAccent;
+          ctx.fillStyle = '#F59E0B';
           ctx.beginPath();
           ctx.moveTo(altX, tgtY);
           ctx.lineTo(altX + 7, tgtY - 4);
@@ -1571,7 +1698,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           ctx.restore();
 
           ctx.fillStyle = '#0B0F17';
-          ctx.strokeStyle = activeAccent;
+          ctx.strokeStyle = '#F59E0B';
           ctx.fillRect(altX - 4, cy - 10, 52, 20);
           ctx.strokeRect(altX - 4, cy - 10, 52, 20);
           ctx.font = '700 10px "JetBrains Mono", monospace';
@@ -1579,17 +1706,17 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           ctx.textAlign = 'center';
           ctx.fillText(`${s.verticalPos.toFixed(1)}`, altX + 22, cy + 3.5);
           ctx.font = '600 7.5px "JetBrains Mono", monospace';
-          ctx.fillStyle = '#64748B';
+          ctx.fillStyle = '#F59E0B';
           ctx.fillText(isUAV ? 'ALT M' : 'DEP M', altX + 24, tapeTop - 5);
         }
       }
 
-      // 14. Top Compass Heading Tape
+      // 15. Top Compass Heading Tape
       const tapeWidth = isWide ? Math.min(350, w - 450) : w - 20;
       const tapeLeft = cx - tapeWidth * 0.5;
-      ctx.fillStyle = 'rgba(7, 10, 15, 0.82)';
+      ctx.fillStyle = 'rgba(7, 10, 15, 0.84)';
       ctx.fillRect(tapeLeft, 6, tapeWidth, 28);
-      ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.22)';
       ctx.strokeRect(tapeLeft, 6, tapeWidth, 28);
 
       const pxPerDeg = 3.4;
@@ -1670,7 +1797,7 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
     <div className="stage-viewport" ref={containerRef}>
       <canvas ref={canvasRef} className="viewport-canvas" />
 
-      {/* Top-Left Tactical Micro-Labels & Camera Mode Pill */}
+      {/* Top-Left Tactical Controls: Camera Mode + Swarm Formation Mode */}
       <div className="stage-top-left">
         <div className="stage-meta-tag mono">
           <span className="status-led" data-state={isFailsafe ? 'crit' : 'ok'} />
@@ -1680,27 +1807,58 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
           {isReplay && <span className="replay-chip">REPLAY</span>}
         </div>
 
-        <div className="camera-mode-pill mono" role="group" aria-label="3D Camera Mode">
-          {(['CHASE', 'ORBIT', 'TOP-DOWN'] as CameraMode[]).map((mode) => (
-            <button
-              key={mode}
-              type="button"
-              className={`cam-btn ${cameraMode === mode ? 'active' : ''}`}
-              onClick={() => {
-                avionicsAudio.playClick();
-                setCameraMode(mode);
-              }}
-            >
-              {mode}
-            </button>
-          ))}
+        <div className="stage-pill-row">
+          <div className="camera-mode-pill mono" role="group" aria-label="3D Camera Mode">
+            {(['CHASE', 'ORBIT', 'TOP-DOWN'] as CameraMode[]).map((mode) => (
+              <button
+                key={mode}
+                type="button"
+                className={`cam-btn ${cameraMode === mode ? 'active' : ''}`}
+                onClick={() => {
+                  avionicsAudio.playClick();
+                  setCameraMode(mode);
+                }}
+              >
+                {mode}
+              </button>
+            ))}
+          </div>
+
+          <div className="camera-mode-pill swarm-pill mono" role="group" aria-label="Swarm Mode">
+            {(['SOLO', 'SWARM_X3'] as SwarmMode[]).map((sm) => (
+              <button
+                key={sm}
+                type="button"
+                className={`cam-btn ${snapshot.swarmMode === sm ? 'active-swarm' : ''}`}
+                onClick={() => {
+                  avionicsAudio.playClick();
+                  onChangeSwarmMode(sm);
+                }}
+              >
+                {sm === 'SOLO' ? 'SOLO' : 'SWARM x3'}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
-      {/* Picture-in-Picture (PiP) Tactical Feed */}
-      <PiPTacticalFeed snapshotRef={snapshotRef} snapshot={snapshot} />
+      {/* Always-Visible Expanded PiP Window (with interactive waypoint drop + RTH) */}
+      <PiPTacticalFeed
+        snapshotRef={snapshotRef}
+        snapshot={snapshot}
+        onAddWaypoint={onAddWaypoint}
+        onEngageRth={onEngageRth}
+      />
 
-      {/* Compact Attitude & Nav Readout Strip above Blackbox bar */}
+      {/* Manual Override Virtual Joystick */}
+      {snapshot.flightMode === 'MANUAL' && (
+        <ManualJoystick
+          vehicleMode={snapshot.vehicleMode}
+          onChangeInput={onChangeManualInput}
+        />
+      )}
+
+      {/* Compact Attitude & Nav Readout Strip */}
       <div className="stage-attitude-strip mono">
         <div className="att-chip">
           <span className="att-k">ROLL</span>
@@ -1751,9 +1909,16 @@ export const AttitudeViewport: React.FC<AttitudeViewportProps> = ({
             {snapshot.nav.lockState}
           </span>
         </div>
+        {snapshot.swarmMode === 'SWARM_X3' && (
+          <div className="att-chip att-swarm">
+            <span className="att-k">MESH x3</span>
+            <span className="att-v">
+              {snapshot.formationSpacingM.toFixed(1)}m
+            </span>
+          </div>
+        )}
       </div>
 
-      {/* Viewport Semantic Fault & Obstacle Pills */}
       {(showDriftPill || showThrustCapPill || isFailsafe || snapshot.obstacle.rerouting) && (
         <div className="stage-alert-stack mono">
           {isFailsafe && (

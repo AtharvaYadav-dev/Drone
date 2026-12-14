@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Home } from 'lucide-react';
 import { avionicsAudio } from '../audio/avionicsAudio';
 import { TelemetrySnapshot } from '../types/telemetry';
 
@@ -8,11 +8,15 @@ type PiPTab = 'TAC_MAP' | 'EO_SONAR';
 interface PiPTacticalFeedProps {
   snapshotRef: React.MutableRefObject<TelemetrySnapshot>;
   snapshot: TelemetrySnapshot;
+  onAddWaypoint: (x: number, z: number) => void;
+  onEngageRth: () => void;
 }
 
 export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
   snapshotRef,
   snapshot,
+  onAddWaypoint,
+  onEngageRth,
 }) => {
   const [tab, setTab] = useState<PiPTab>('TAC_MAP');
   const [collapsed, setCollapsed] = useState(false);
@@ -56,8 +60,8 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
       ctx.scale(dpr, dpr);
 
       if (tabRef.current === 'TAC_MAP') {
-        // Live Top-Down 2D Tactical Radar
-        ctx.fillStyle = '#04070B';
+        // Live Top-Down 2D Tactical Radar with Glowing Sweep Wedge
+        ctx.fillStyle = '#030812';
         ctx.fillRect(0, 0, w, h);
 
         const cx = w * 0.5;
@@ -65,8 +69,27 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         const maxR = Math.min(w, h) * 0.43;
         const scale = maxR / s.geofenceRadiusM;
 
+        // Animated neon radar sweep wedge
+        const sweepAng = (s.missionElapsedSec * 1.8) % (Math.PI * 2);
+        const sweepGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, maxR);
+        sweepGrad.addColorStop(0, isUAV ? 'rgba(34, 211, 238, 0.3)' : 'rgba(45, 212, 191, 0.34)');
+        sweepGrad.addColorStop(1, 'rgba(34, 211, 238, 0.03)');
+        ctx.fillStyle = sweepGrad;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.arc(cx, cy, maxR, sweepAng - 0.55, sweepAng);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.strokeStyle = isUAV ? 'rgba(34, 211, 238, 0.7)' : 'rgba(45, 212, 191, 0.75)';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + Math.cos(sweepAng) * maxR, cy + Math.sin(sweepAng) * maxR);
+        ctx.stroke();
+
         // Radar range rings & crosshairs
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.14)';
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.16)';
         ctx.lineWidth = 1;
         for (const frac of [0.33, 0.66, 1]) {
           ctx.beginPath();
@@ -80,12 +103,12 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         ctx.lineTo(cx, cy + maxR);
         ctx.stroke();
 
-        // Geofence perimeter dashed circle
+        // Geofence perimeter
         ctx.save();
         ctx.setLineDash([4, 3]);
         ctx.strokeStyle = isUAV
-          ? 'rgba(241, 245, 249, 0.35)'
-          : 'rgba(94, 234, 212, 0.38)';
+          ? 'rgba(56, 189, 248, 0.45)'
+          : 'rgba(45, 212, 191, 0.5)';
         ctx.beginPath();
         ctx.arc(cx, cy, maxR, 0, Math.PI * 2);
         ctx.stroke();
@@ -104,8 +127,8 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           else ctx.lineTo(p.x, p.y);
         });
         ctx.closePath();
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.36)';
+        ctx.lineWidth = 1.1;
         ctx.stroke();
 
         // Waypoints
@@ -115,24 +138,24 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           const p = toMap(wp.x, wp.z);
           const isTgt = idx === s.activeWaypointIdx;
           const col = isTgt
-            ? '#10B981'
+            ? '#34D399'
             : wp.id === 'HOME'
-              ? '#F59E0B'
-              : '#94A3B8';
+              ? '#FBBF24'
+              : '#38BDF8';
           ctx.fillStyle = col;
-          ctx.fillRect(p.x - 2, p.y - 2, 4, 4);
+          ctx.fillRect(p.x - 2.2, p.y - 2.2, 4.4, 4.4);
           ctx.fillText(wp.id, p.x, p.y - 5);
         });
 
-        // RTH dashed vector from vehicle to HOME
+        // RTH dashed vector
         const vehP = toMap(s.position.x, s.position.z);
         const homeP = toMap(s.waypoints[0].x, s.waypoints[0].z);
         ctx.save();
         ctx.setLineDash([2, 3]);
         ctx.strokeStyle =
-          s.flightMode === 'SAFE_FAILSAFE'
-            ? 'rgba(255, 59, 48, 0.8)'
-            : 'rgba(245, 158, 11, 0.42)';
+          s.rthActive || s.flightMode === 'SAFE_FAILSAFE'
+            ? 'rgba(245, 158, 11, 0.9)'
+            : 'rgba(245, 158, 11, 0.4)';
         ctx.beginPath();
         ctx.moveTo(vehP.x, vehP.y);
         ctx.lineTo(homeP.x, homeP.y);
@@ -142,9 +165,9 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         // Obstacle hazard & avoidance arc
         if (s.obstacle.active) {
           const op = toMap(s.obstacle.x, s.obstacle.z);
-          ctx.fillStyle = 'rgba(255, 59, 48, 0.25)';
-          ctx.strokeStyle = '#FF3B30';
-          ctx.lineWidth = 1.2;
+          ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+          ctx.strokeStyle = '#F43F5E';
+          ctx.lineWidth = 1.3;
           ctx.beginPath();
           ctx.arc(op.x, op.y, Math.max(4, s.obstacle.radiusM * scale), 0, Math.PI * 2);
           ctx.fill();
@@ -157,20 +180,38 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
               if (i === 0) ctx.moveTo(mp.x, mp.y);
               else ctx.lineTo(mp.x, mp.y);
             });
-            ctx.strokeStyle = '#10B981';
-            ctx.lineWidth = 1.3;
+            ctx.strokeStyle = '#34D399';
+            ctx.lineWidth = 1.4;
             ctx.stroke();
           }
         }
 
-        // CEP Uncertainty halo on radar
+        // Swarm Wingmen blips & mesh links
+        if (s.swarmMode === 'SWARM_X3') {
+          s.wingmen.forEach((wm) => {
+            const wp = toMap(wm.x, wm.z);
+            ctx.strokeStyle = 'rgba(168, 85, 247, 0.65)';
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(vehP.x, vehP.y);
+            ctx.lineTo(wp.x, wp.y);
+            ctx.stroke();
+
+            ctx.fillStyle = '#C084FC';
+            ctx.beginPath();
+            ctx.arc(wp.x, wp.y, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+          });
+        }
+
+        // CEP Uncertainty halo
         if (s.nav.posUncertaintyM > 1.2) {
           ctx.strokeStyle =
             s.nav.lockState === 'LOST' ? '#FF3B30' : '#F59E0B';
           ctx.fillStyle =
             s.nav.lockState === 'LOST'
-              ? 'rgba(255, 59, 48, 0.14)'
-              : 'rgba(245, 158, 11, 0.12)';
+              ? 'rgba(255, 59, 48, 0.16)'
+              : 'rgba(245, 158, 11, 0.14)';
           const rPx = Math.max(5, s.nav.posUncertaintyM * scale);
           ctx.beginPath();
           ctx.arc(vehP.x, vehP.y, rPx, 0, Math.PI * 2);
@@ -181,8 +222,8 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         // Vehicle FOV cone & icon
         const hdgRad = ((s.attitude.yaw - 90) * Math.PI) / 180;
         ctx.fillStyle = isUAV
-          ? 'rgba(241, 245, 249, 0.16)'
-          : 'rgba(94, 234, 212, 0.18)';
+          ? 'rgba(34, 211, 238, 0.24)'
+          : 'rgba(45, 212, 191, 0.28)';
         ctx.beginPath();
         ctx.moveTo(vehP.x, vehP.y);
         ctx.arc(vehP.x, vehP.y, 18, hdgRad - 0.42, hdgRad + 0.42);
@@ -196,7 +237,7 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           s.flightMode === 'SAFE_FAILSAFE'
             ? '#FF3B30'
             : isUAV
-              ? '#F1F5F9'
+              ? '#22D3EE'
               : '#5EEAD4';
         ctx.beginPath();
         ctx.moveTo(0, -5);
@@ -206,58 +247,64 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         ctx.closePath();
         ctx.fill();
         ctx.restore();
+
+        // Click hint micro-label
+        ctx.font = '600 7px "JetBrains Mono", monospace';
+        ctx.fillStyle = 'rgba(148, 163, 184, 0.7)';
+        ctx.textAlign = 'left';
+        ctx.fillText('CLICK MAP TO ADD WP', 5, h - 4);
       } else if (isUAV) {
-        // Synthetic EO-IR Thermal Camera Feed (UAV)
+        // Vivid Ironbow Thermal FLIR Palette (Deep Violet -> Magenta -> Fiery Orange -> Yellow-White)
         const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-        bgGrad.addColorStop(0, '#07090F');
-        bgGrad.addColorStop(0.55, '#131823');
-        bgGrad.addColorStop(1, '#1E2430');
+        bgGrad.addColorStop(0, '#13072E');
+        bgGrad.addColorStop(0.45, '#4A0E4E');
+        bgGrad.addColorStop(0.78, '#9A2A3B');
+        bgGrad.addColorStop(1, '#C2410C');
         ctx.fillStyle = bgGrad;
         ctx.fillRect(0, 0, w, h);
 
-        // Synthetic thermal terrain ridges
-        ctx.strokeStyle = 'rgba(226, 232, 240, 0.14)';
-        ctx.lineWidth = 1;
+        // Thermal contour bands
+        ctx.lineWidth = 1.4;
         for (let r = 0; r < 5; r++) {
-          const yBase = h * 0.42 + r * 14;
+          const yBase = h * 0.36 + r * 15;
+          ctx.strokeStyle =
+            r >= 3
+              ? 'rgba(251, 146, 60, 0.45)'
+              : 'rgba(217, 70, 239, 0.32)';
           ctx.beginPath();
           for (let x = 0; x <= w; x += 8) {
             const y =
               yBase +
-              Math.sin(x * 0.05 + s.missionElapsedSec * 0.8 + r) * 5 +
-              Math.cos(x * 0.11 - s.attitude.yaw * 0.03) * 3;
+              Math.sin(x * 0.055 + s.missionElapsedSec * 0.8 + r) * 5.5 +
+              Math.cos(x * 0.11 - s.attitude.yaw * 0.03) * 3.5;
             if (x === 0) ctx.moveTo(x, y);
             else ctx.lineTo(x, y);
           }
           ctx.stroke();
         }
 
-        // Thermal hotspot / target or obstacle bounding box
+        // Ironbow Thermal Hotspot / Target or Obstacle
         const tgtX =
           w * 0.5 + Math.sin(s.missionElapsedSec * 0.7) * 28 - s.attitude.roll * 0.6;
         const tgtY =
           h * 0.52 + Math.cos(s.missionElapsedSec * 0.5) * 10 - s.attitude.pitch * 0.6;
         const boxSize = s.obstacle.active ? 28 : 22;
 
-        // Glowing thermal blob
-        const hotGrad = ctx.createRadialGradient(tgtX, tgtY, 1, tgtX, tgtY, 13);
-        hotGrad.addColorStop(
-          0,
-          s.obstacle.active ? 'rgba(255, 59, 48, 0.9)' : 'rgba(241, 245, 249, 0.9)'
-        );
-        hotGrad.addColorStop(1, 'rgba(0,0,0,0)');
+        const hotGrad = ctx.createRadialGradient(tgtX, tgtY, 1, tgtX, tgtY, 18);
+        hotGrad.addColorStop(0, '#FEF9C3'); // bright yellow-white core
+        hotGrad.addColorStop(0.35, '#F97316'); // fiery orange
+        hotGrad.addColorStop(0.7, 'rgba(219, 39, 119, 0.6)'); // magenta
+        hotGrad.addColorStop(1, 'rgba(30, 27, 75, 0)');
         ctx.fillStyle = hotGrad;
         ctx.beginPath();
-        ctx.arc(tgtX, tgtY, 13, 0, Math.PI * 2);
+        ctx.arc(tgtX, tgtY, 18, 0, Math.PI * 2);
         ctx.fill();
 
-        // Corner tracking box
         const bx = tgtX - boxSize * 0.5;
         const by = tgtY - boxSize * 0.5;
-        ctx.strokeStyle = s.obstacle.active ? '#FF3B30' : '#10B981';
-        ctx.lineWidth = 1.4;
+        ctx.strokeStyle = s.obstacle.active ? '#FF3B30' : '#34D399';
+        ctx.lineWidth = 1.5;
         const cLen = 5;
-        // Top-left, top-right, bottom-left, bottom-right
         ctx.beginPath();
         ctx.moveTo(bx, by + cLen);
         ctx.lineTo(bx, by);
@@ -274,7 +321,7 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         ctx.stroke();
 
         ctx.font = '600 7.5px "JetBrains Mono", monospace';
-        ctx.fillStyle = s.obstacle.active ? '#FF3B30' : '#10B981';
+        ctx.fillStyle = s.obstacle.active ? '#FECACA' : '#A7F3D0';
         ctx.fillText(
           s.obstacle.active ? 'HAZARD-01' : 'TRK-01 // WP',
           bx,
@@ -282,7 +329,7 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         );
 
         // Center Crosshair Reticle
-        ctx.strokeStyle = 'rgba(241, 245, 249, 0.45)';
+        ctx.strokeStyle = 'rgba(254, 240, 138, 0.55)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(w * 0.5 - 12, h * 0.5);
@@ -295,22 +342,31 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
         ctx.lineTo(w * 0.5, h * 0.5 + 12);
         ctx.stroke();
 
-        ctx.fillStyle = '#CBD5E1';
+        // Ironbow Thermal Palette Bar on right edge
+        const barGrad = ctx.createLinearGradient(0, 8, 0, h - 18);
+        barGrad.addColorStop(0, '#FEF9C3');
+        barGrad.addColorStop(0.35, '#F97316');
+        barGrad.addColorStop(0.7, '#BE185D');
+        barGrad.addColorStop(1, '#1E1B4B');
+        ctx.fillStyle = barGrad;
+        ctx.fillRect(w - 8, 8, 4, h - 26);
+
+        ctx.fillStyle = '#FEF08A';
         ctx.fillText(
-          `EO-IR WHOT • LRF ${(s.verticalPos * 1.15).toFixed(1)}m`,
+          `IRONBOW FLIR • LRF ${(s.verticalPos * 1.15).toFixed(1)}m`,
           6,
-          h - 6
+          h - 5
         );
       } else {
-        // Synthetic Acoustic Multibeam Sonar Sweep (ROV)
-        ctx.fillStyle = '#020B10';
+        // Vivid Bioluminescent Acoustic Multibeam Sonar (ROV)
+        ctx.fillStyle = '#020B16';
         ctx.fillRect(0, 0, w, h);
 
         const ox = w * 0.5;
         const oy = h - 10;
         const maxR = h - 18;
 
-        ctx.strokeStyle = 'rgba(94, 234, 212, 0.18)';
+        ctx.strokeStyle = 'rgba(34, 211, 238, 0.25)';
         ctx.lineWidth = 1;
         for (const f of [0.33, 0.66, 1]) {
           ctx.beginPath();
@@ -318,7 +374,6 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           ctx.stroke();
         }
 
-        // Animated sonar beam sweep
         const sweepAng =
           -Math.PI * 0.5 + Math.sin(s.missionElapsedSec * 2.1) * 0.95;
         const grad = ctx.createLinearGradient(
@@ -327,16 +382,16 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           ox + Math.cos(sweepAng) * maxR,
           oy + Math.sin(sweepAng) * maxR
         );
-        grad.addColorStop(0, 'rgba(94, 234, 212, 0.45)');
-        grad.addColorStop(1, 'rgba(94, 234, 212, 0.05)');
+        grad.addColorStop(0, 'rgba(45, 212, 191, 0.58)');
+        grad.addColorStop(0.6, 'rgba(34, 211, 238, 0.22)');
+        grad.addColorStop(1, 'rgba(168, 85, 247, 0.06)');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.moveTo(ox, oy);
-        ctx.arc(ox, oy, maxR, sweepAng - 0.18, sweepAng + 0.04);
+        ctx.arc(ox, oy, maxR, sweepAng - 0.22, sweepAng + 0.05);
         ctx.closePath();
         ctx.fill();
 
-        // Acoustic target / hazard return
         const echoAngle =
           -Math.PI * 0.5 + Math.sin(s.missionElapsedSec * 0.4) * 0.35;
         const echoDist = s.obstacle.active
@@ -344,15 +399,15 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           : 0.62;
         const ex = ox + Math.cos(echoAngle) * maxR * echoDist;
         const ey = oy + Math.sin(echoAngle) * maxR * echoDist;
-        ctx.fillStyle = s.obstacle.active ? '#FF3B30' : '#5EEAD4';
+        ctx.fillStyle = s.obstacle.active ? '#FF3B30' : '#2DD4BF';
         ctx.beginPath();
-        ctx.arc(ex, ey, s.obstacle.active ? 5 : 3.5, 0, Math.PI * 2);
+        ctx.arc(ex, ey, s.obstacle.active ? 5.5 : 4, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = s.obstacle.active ? '#FF3B30' : '#10B981';
+        ctx.strokeStyle = s.obstacle.active ? '#FF3B30' : '#34D399';
         ctx.strokeRect(ex - 9, ey - 9, 18, 18);
 
         ctx.font = '600 7.5px "JetBrains Mono", monospace';
-        ctx.fillStyle = '#99F6E4';
+        ctx.fillStyle = '#67E8F9';
         ctx.fillText(
           `SONAR 750KHZ • RNG ${
             s.obstacle.active
@@ -374,6 +429,23 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
       obs.disconnect();
     };
   }, [collapsed, snapshotRef]);
+
+  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    if (tab !== 'TAC_MAP' || !canvasRef.current) return;
+    const rect = canvasRef.current.getBoundingClientRect();
+    const xPx = e.clientX - rect.left;
+    const yPx = e.clientY - rect.top;
+    const w = rect.width;
+    const h = rect.height;
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const maxR = Math.min(w, h) * 0.43;
+    const scale = maxR / snapshot.geofenceRadiusM;
+    const wx = (xPx - cx) / scale;
+    const wz = (cy - yPx) / scale;
+    avionicsAudio.playClick();
+    onAddWaypoint(wx, wz);
+  };
 
   return (
     <div className={`panel glass-panel pip-panel ${collapsed ? 'pip-collapsed' : ''}`}>
@@ -401,22 +473,46 @@ export const PiPTacticalFeed: React.FC<PiPTacticalFeedProps> = ({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn-ghost-xs mono"
-          onClick={() => {
-            avionicsAudio.playClick();
-            setCollapsed((c) => !c);
-          }}
-          title={collapsed ? 'Expand PiP Feed' : 'Collapse PiP Feed'}
-        >
-          {collapsed ? <ChevronDown size={10} /> : <ChevronUp size={10} />}
-        </button>
+        <div className="pip-actions">
+          <button
+            type="button"
+            className={`btn-rth-xs mono ${snapshot.rthActive ? 'active' : ''}`}
+            onClick={() => {
+              avionicsAudio.playClick();
+              onEngageRth();
+            }}
+            title="Engage Return-to-Home (HOME/RTH)"
+          >
+            <Home size={9} />
+            <span>RTH</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-ghost-xs mono"
+            onClick={() => {
+              avionicsAudio.playClick();
+              setCollapsed((c) => !c);
+            }}
+            title={collapsed ? 'Expand PiP Feed' : 'Collapse PiP Feed'}
+          >
+            {collapsed ? <ChevronDown size={10} /> : <ChevronUp size={10} />}
+          </button>
+        </div>
       </div>
 
       {!collapsed && (
         <div className="pip-canvas-wrap" ref={wrapRef}>
-          <canvas ref={canvasRef} className="pip-canvas" />
+          <canvas
+            ref={canvasRef}
+            className={`pip-canvas ${tab === 'TAC_MAP' ? 'pip-clickable' : ''}`}
+            onClick={handleCanvasClick}
+            title={
+              tab === 'TAC_MAP'
+                ? 'Click anywhere on radar to drop a new waypoint'
+                : undefined
+            }
+          />
         </div>
       )}
     </div>

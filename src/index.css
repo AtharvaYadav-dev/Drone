@@ -286,6 +286,12 @@ body,
   box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.45);
 }
 
+.fm-btn.fm-manual.is-active {
+  background: rgba(168, 85, 247, 0.22);
+  color: #d8b4fe;
+  box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.55);
+}
+
 .fm-btn.fm-safe_failsafe.is-active {
   background: var(--crit-dim);
   color: #fecaca;
@@ -327,6 +333,16 @@ body,
 .badge-hold .badge-dot {
   background: #f59e0b;
   box-shadow: 0 0 8px #f59e0b;
+}
+
+.badge-manual {
+  background: rgba(168, 85, 247, 0.2);
+  border: 1px solid rgba(168, 85, 247, 0.6);
+  color: #e9d5ff;
+}
+.badge-manual .badge-dot {
+  background: #a855f7;
+  box-shadow: 0 0 8px #a855f7;
 }
 
 .badge-safe_failsafe {
@@ -1018,6 +1034,19 @@ body,
   color: var(--crit);
 }
 
+.heat-cool-text {
+  color: #22d3ee;
+}
+.heat-green-text {
+  color: #34d399;
+}
+.heat-amber-text {
+  color: #fbbf24;
+}
+.heat-hot-text {
+  color: #ff3b30;
+}
+
 .thruster-track {
   position: relative;
   height: 5px;
@@ -1057,6 +1086,19 @@ body,
 }
 .bar-crit {
   background: linear-gradient(90deg, rgba(255, 59, 48, 0.7), var(--crit));
+}
+
+.heat-cool {
+  background: linear-gradient(90deg, rgba(6, 182, 212, 0.65), #22d3ee);
+}
+.heat-green {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.65), #34d399);
+}
+.heat-amber {
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.7), #fbbf24);
+}
+.heat-hot {
+  background: linear-gradient(90deg, rgba(239, 68, 68, 0.75), #ff3b30);
 }
 
 .thruster-tick {
@@ -1714,6 +1756,201 @@ body,
 .log-scroll::-webkit-scrollbar-thumb {
   background: rgba(148, 163, 184, 0.25);
   border-radius: 2px;
+}
+
+/* Swarm Pill, PiP RTH & Clickable Radar */
+.stage-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.cam-btn.active-swarm {
+  background: rgba(168, 85, 247, 0.24);
+  color: #e9d5ff;
+  box-shadow: inset 0 0 0 1px rgba(168, 85, 247, 0.55);
+}
+
+.att-chip.att-swarm {
+  border-color: rgba(168, 85, 247, 0.45);
+  background: rgba(88, 28, 135, 0.35);
+}
+.att-chip.att-swarm .att-v {
+  color: #d8b4fe;
+}
+
+.pip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-rth-xs {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.48);
+  color: #fde68a;
+  font-size: 8px;
+  font-weight: 700;
+  padding: 1.5px 5px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.btn-rth-xs:hover,
+.btn-rth-xs.active {
+  background: rgba(245, 158, 11, 0.28);
+  border-color: #f59e0b;
+}
+
+.pip-clickable {
+  cursor: crosshair;
+}
+
+/* Manual Virtual Joystick Overlay */
+.manual-joy-overlay {
+  position: absolute;
+  bottom: 232px;
+  left: 12px;
+  width: 196px;
+  z-index: 8;
+  padding: 7px 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.joy-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 8.5px;
+  font-weight: 700;
+  color: #d8b4fe;
+}
+
+.joy-hint {
+  font-size: 7.5px;
+  color: var(--text-muted);
+}
+
+.joy-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.joy-pad {
+  position: relative;
+  width: 78px;
+  height: 78px;
+  border-radius: 50%;
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(168, 85, 247, 0.45);
+  flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
+}
+
+.joy-crosshair-h,
+.joy-crosshair-v {
+  position: absolute;
+  background: rgba(148, 163, 184, 0.2);
+  pointer-events: none;
+}
+.joy-crosshair-h {
+  left: 8px;
+  right: 8px;
+  top: 50%;
+  height: 1px;
+}
+.joy-crosshair-v {
+  top: 8px;
+  bottom: 8px;
+  left: 50%;
+  width: 1px;
+}
+
+.joy-knob {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 22px;
+  height: 22px;
+  margin: -11px 0 0 -11px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #e9d5ff, #a855f7);
+  border: 1.5px solid #f8fafc;
+  box-shadow: 0 0 10px rgba(168, 85, 247, 0.7);
+  pointer-events: none;
+}
+
+.joy-yaw-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 3px;
+  flex: 1;
+}
+
+.joy-btn {
+  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid var(--border-hairline);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 600;
+  padding: 2.5px 4px;
+  border-radius: 2px;
+  cursor: pointer;
+}
+
+.joy-btn:active {
+  background: rgba(168, 85, 247, 0.3);
+  border-color: #a855f7;
+}
+
+/* 1-Click Autonomous Recovery Recommendations */
+.recovery-chips-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0 7px 4px;
+  padding: 3px 6px;
+  background: rgba(16, 185, 129, 0.06);
+  border: 1px solid rgba(16, 185, 129, 0.28);
+  border-radius: 2px;
+  flex-wrap: wrap;
+}
+
+.rec-label {
+  font-size: 8px;
+  font-weight: 700;
+  color: #34d399;
+}
+
+.rec-chip {
+  border: 1px solid rgba(52, 211, 153, 0.5);
+  background: rgba(16, 185, 129, 0.14);
+  color: #a7f3d0;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 700;
+  padding: 1.5px 5px;
+  border-radius: 2px;
+  cursor: pointer;
+  transition: all 0.12s ease;
+}
+
+.rec-chip:hover {
+  background: rgba(16, 185, 129, 0.28);
+}
+
+.rec-chip.applied {
+  background: #10b981;
+  color: #022c22;
+  border-color: #6ee7b7;
 }
 
 /* Responsive fallback for smaller tablets / mobile */

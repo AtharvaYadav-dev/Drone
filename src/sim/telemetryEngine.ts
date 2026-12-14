@@ -8,13 +8,17 @@ import {
   FaultKey,
   FlightMode,
   LogEvent,
+  ManualControlInput,
+  MitigationId,
   ObstacleState,
   ScenarioPreset,
+  SwarmMode,
   TelemetryPoint,
   TelemetrySnapshot,
   TelemetryWarning,
   VehicleMode,
   WaypointNode,
+  WingmanState,
 } from '../types/telemetry';
 
 export const DEFAULT_FAULTS: FaultConfig = {
@@ -36,7 +40,21 @@ export class TelemetryEngine {
   private flightMode: FlightMode = 'AUTO';
   private prevFlightMode: FlightMode = 'AUTO';
   private manualHold = false;
+  private manualOverride = false;
   private manualFailsafe = false;
+  private manualInput: ManualControlInput = {
+    pitch: 0,
+    roll: 0,
+    yaw: 0,
+    throttle: 0,
+  };
+  private swarmMode: SwarmMode = 'SOLO';
+  private wingmen: WingmanState[] = [
+    { id: 'ALPHA-2', x: -6, z: -26, yOffset: 0.14, roll: 0, pitch: -4, yaw: 42, spacingM: 12.0 },
+    { id: 'ALPHA-3', x: 14, z: -26, yOffset: -0.1, roll: 0, pitch: -4, yaw: 42, spacingM: 12.0 },
+  ];
+  private rthActive = false;
+  private activeMitigations = new Set<MitigationId>();
   private scenario: ScenarioPreset = 'NOMINAL_PATROL';
   private faults: FaultConfig = structuredClone(DEFAULT_FAULTS);
   private highDisturbance = false;
@@ -56,7 +74,7 @@ export class TelemetryEngine {
   private readonly maxBlackboxFrames = 300; // 30s at 10Hz
 
   // Mission Navigation, Waypoints & Dynamic Obstacle
-  private readonly waypoints: WaypointNode[] = [
+  private waypoints: WaypointNode[] = [
     { id: 'HOME', label: 'HOME/RTH', x: 0, z: -26 },
     { id: 'WP-01', label: 'WP-01', x: 32, z: -4 },
     { id: 'WP-02', label: 'WP-02', x: 16, z: 32 },
@@ -197,6 +215,119 @@ export class TelemetryEngine {
       'LIM',
       `Thresholds updated: V_CRIT=${this.limits.critVoltRth.toFixed(1)}V, DIST_MAX=${this.limits.maxDisturbanceMs.toFixed(1)}m/s, EKF_GATE=${this.limits.ekfGateDeg.toFixed(1)}°`
     );
+    this.evaluateFailsafeTransitions();
+  }
+
+  public setSwarmMode(mode: SwarmMode) {
+    if (mode === this.swarmMode) return;
+    this.swarmMode = mode;
+    if (mode === 'SWARM_X3') {
+      const yawRad = (this.yaw * Math.PI) / 180;
+      const fx = Math.sin(yawRad);
+      const fz = Math.cos(yawRad);
+      const rx = fz;
+      const rz = -fx;
+      this.wingmen = [
+        {
+          id: 'ALPHA-2',
+          x: this.posX - fx * 10 - rx * 11,
+          z: this.posZ - fz * 10 - rz * 11,
+          yOffset: 0.16,
+          roll: this.roll,
+          pitch: this.pitch,
+          yaw: this.yaw,
+          spacingM: 14.8,
+        },
+        {
+          id: 'ALPHA-3',
+          x: this.posX - fx * 10 + rx * 11,
+          z: this.posZ - fz * 10 + rz * 11,
+          yOffset: -0.1,
+          roll: this.roll,
+          pitch: this.pitch,
+          yaw: this.yaw,
+          spacingM: 14.8,
+        },
+      ];
+      this.pushLog(
+        'INFO',
+        'SWM',
+        'SWARM x3 ENGAGED // ALPHA-2 & ALPHA-3 synced in V-formation mesh'
+      );
+    } else {
+      this.pushLog('INFO', 'SWM', 'SWARM DISBANDED // SOLO vehicle operation');
+    }
+  }
+
+  public setManualInput(patch: Partial<ManualControlInput>) {
+    this.manualInput = { ...this.manualInput, ...patch };
+  }
+
+  public addWaypoint(x: number, z: number) {
+    const r = Math.hypot(x, z);
+    const maxR = this.geofenceRadiusM - 4;
+    const wx = r > maxR ? (x / r) * maxR : x;
+    const wz = r > maxR ? (z / r) * maxR : z;
+    const num = this.waypoints.length;
+    const id = `WP-${String(num).padStart(2, '0')}`;
+    this.waypoints = [
+      ...this.waypoints,
+      { id, label: id, x: Number(wx.toFixed(1)), z: Number(wz.toFixed(1)) },
+    ];
+    this.rthActive = false;
+    this.activeWaypointIdx = this.waypoints.length - 1;
+    this.pushChartMarker(id, 'info');
+    this.pushLog(
+      'INFO',
+      'NAV',
+      `WAYPOINT ${id} LOCKED (${wx >= 0 ? '+' : ''}${wx.toFixed(0)}m, ${wz >= 0 ? '+' : ''}${wz.toFixed(0)}m) // ROUTING`
+    );
+  }
+
+  public engageRth() {
+    this.rthActive = true;
+    this.activeWaypointIdx = 0;
+    this.manualOverride = false;
+    this.manualHold = false;
+    if (this.flightMode === 'MANUAL' || this.flightMode === 'HOLD') {
+      this.prevFlightMode = this.flightMode;
+      this.flightMode = 'AUTO';
+    }
+    this.pushChartMarker('RTH', 'warn');
+    avionicsAudio.playCaution();
+    this.pushLog('WARN', 'NAV', 'RTH ENGAGED // RETURNING DIRECT TO HOME/RTH');
+  }
+
+  public applyMitigation(id: MitigationId) {
+    if (this.activeMitigations.has(id)) {
+      this.activeMitigations.delete(id);
+      this.pushLog('INFO', 'MIT', `Mitigation ${id} disengaged`);
+      return;
+    }
+    this.activeMitigations.add(id);
+    if (id === 'CAP_CRUISE') {
+      this.pushChartMarker('MIT:CAP', 'info');
+      this.pushLog(
+        'INFO',
+        'MIT',
+        'CAP CRUISE 60% ENGAGED // Limiting propulsion load & recovering bus voltage'
+      );
+    } else if (id === 'OPTICAL_FLOW') {
+      this.pushChartMarker('MIT:FLOW', 'info');
+      this.pushLog(
+        'INFO',
+        'MIT',
+        'OPTICAL FLOW + VIO BACKUP ENABLED // Stabilizing CEP drift & EKF residual'
+      );
+    } else if (id === 'ENGAGE_RTH') {
+      this.engageRth();
+      this.pushLog(
+        'INFO',
+        'MIT',
+        'AUTO-RTH + LOW-BW TELEMETRY ENGAGED // Reducing link frame overhead'
+      );
+    }
+    avionicsAudio.playCaution();
     this.evaluateFailsafeTransitions();
   }
 
@@ -365,6 +496,7 @@ export class TelemetryEngine {
     if (mode === 'SAFE_FAILSAFE') {
       this.manualFailsafe = true;
       this.manualHold = false;
+      this.manualOverride = false;
       this.pushChartMarker('FAILSAFE', 'crit');
       this.pushLog(
         'CRIT',
@@ -374,12 +506,15 @@ export class TelemetryEngine {
     } else {
       this.manualFailsafe = false;
       this.manualHold = mode === 'HOLD';
+      this.manualOverride = mode === 'MANUAL';
       if (this.scenario === 'SENSOR_FAILSAFE' || this.scenario === 'CASCADE_DEMO') {
         this.scenario = 'CUSTOM';
       }
       this.cascadeActive = false;
       this.cascadeStageLabel = '';
-      this.targetVerticalPos = this.vehicleMode === 'UAV' ? 42.0 : 85.0;
+      if (mode !== 'MANUAL') {
+        this.targetVerticalPos = this.vehicleMode === 'UAV' ? 42.0 : 85.0;
+      }
       this.pushChartMarker(mode, 'info');
       this.pushLog('INFO', 'FSM', `State transition: ${prev} -> ${mode}`);
     }
@@ -423,10 +558,20 @@ export class TelemetryEngine {
     this.scenario = preset;
     this.manualFailsafe = false;
     this.manualHold = false;
+    this.manualOverride = false;
 
     if (preset === 'NOMINAL_PATROL') {
       this.faults = structuredClone(DEFAULT_FAULTS);
       this.highDisturbance = false;
+      this.rthActive = false;
+      this.activeMitigations.clear();
+      this.waypoints = [
+        { id: 'HOME', label: 'HOME/RTH', x: 0, z: -26 },
+        { id: 'WP-01', label: 'WP-01', x: 32, z: -4 },
+        { id: 'WP-02', label: 'WP-02', x: 16, z: 32 },
+        { id: 'WP-03', label: 'WP-03', x: -30, z: 16 },
+      ];
+      this.activeWaypointIdx = 1;
       this.soc = Math.max(this.soc, 86.0);
       this.targetVerticalPos = this.vehicleMode === 'UAV' ? 42.0 : 85.0;
       const prev = this.flightMode;
@@ -535,10 +680,18 @@ export class TelemetryEngine {
   }
 
   private evaluateCriticalFailsafeReason(): string | null {
-    const bat = this.effectiveFault('batterySag');
-    const nav = this.effectiveFault('navDropout');
-    const imu = this.effectiveFault('imuDrift');
-    const pkt = this.effectiveFault('packetLoss');
+    const bat =
+      this.effectiveFault('batterySag') *
+      (this.activeMitigations.has('CAP_CRUISE') ? 0.55 : 1.0);
+    const nav =
+      this.effectiveFault('navDropout') *
+      (this.activeMitigations.has('OPTICAL_FLOW') ? 0.42 : 1.0);
+    const imu =
+      this.effectiveFault('imuDrift') *
+      (this.activeMitigations.has('OPTICAL_FLOW') ? 0.45 : 1.0);
+    const pkt =
+      this.effectiveFault('packetLoss') *
+      (this.activeMitigations.has('ENGAGE_RTH') ? 0.52 : 1.0);
 
     if (bat >= 0.72 || this.voltage < this.limits.critVoltRth) {
       return `CRITICAL VOLTAGE (< ${this.limits.critVoltRth.toFixed(1)}V)`;
@@ -613,7 +766,7 @@ export class TelemetryEngine {
     }
 
     // Recovery back to AUTO when all faults drop below caution/critical
-    if (this.flightMode !== 'AUTO' && !this.manualHold) {
+    if (this.flightMode !== 'AUTO' && !this.manualHold && !this.manualOverride) {
       const prev = this.flightMode;
       this.prevFlightMode = prev;
       this.flightMode = 'AUTO';
@@ -686,11 +839,16 @@ export class TelemetryEngine {
     const fImu = this.effectiveFault('imuDrift');
     const fPkt = this.effectiveFault('packetLoss');
 
+    const mitCap = this.activeMitigations.has('CAP_CRUISE');
+    const mitFlow = this.activeMitigations.has('OPTICAL_FLOW');
+    const mitRth = this.activeMitigations.has('ENGAGE_RTH');
+
     this.evaluateFailsafeTransitions();
 
     const isUAV = this.vehicleMode === 'UAV';
     const isFailsafe = this.flightMode === 'SAFE_FAILSAFE';
     const isHold = this.flightMode === 'HOLD';
+    const isManual = this.flightMode === 'MANUAL';
 
     // 1. Environmental disturbance (Wind Gust or Current Vector)
     const baseDist = isUAV
@@ -754,6 +912,26 @@ export class TelemetryEngine {
       targetYawRate = fImu * 14 * Math.sin(t * 0.8);
       targetRoll = Math.sin(t * 1.4) * (1.5 + fImu * 16);
       targetPitch = Math.cos(t * 1.1) * (1.2 + fImu * 13);
+    } else if (isManual) {
+      // Live Manual Override via Keyboard (WASD / Q-E / Shift-Space) or Virtual Joystick
+      const maxRoll = isUAV ? 28 : 16;
+      const maxPitch = isUAV ? 26 : 18;
+      const maxYaw = isUAV ? 52 : 34;
+      targetRoll = this.manualInput.roll * maxRoll;
+      targetPitch = -this.manualInput.pitch * maxPitch;
+      targetYawRate = this.manualInput.yaw * maxYaw;
+      const fwdMag = Math.hypot(this.manualInput.pitch, this.manualInput.roll);
+      targetSpeed = isUAV
+        ? 2.2 + fwdMag * 10.5
+        : 0.4 + fwdMag * 2.6;
+      if (Math.abs(this.manualInput.throttle) > 0.05) {
+        this.targetVerticalPos = clamp(
+          this.targetVerticalPos +
+            this.manualInput.throttle * (isUAV ? 7.5 : -4.5) * dt,
+          0,
+          isUAV ? 140 : 280
+        );
+      }
     } else if (isHold) {
       targetSpeed = 0.25 + fNav * 1.8;
       targetYawRate = Math.sin(t * 0.35) * 1.5 + fImu * 8 * Math.sin(t * 0.7);
@@ -763,12 +941,15 @@ export class TelemetryEngine {
       targetPitch = -Math.cos(relHeadingRad) * this.disturbanceSpeed * leanGain;
     } else {
       // Steer toward active waypoint (with lateral obstacle avoidance offset if rerouting)
-      const wp = this.waypoints[this.activeWaypointIdx];
+      const wp = this.waypoints[this.activeWaypointIdx] ?? this.waypoints[0];
       let steerX = wp.x;
       let steerZ = wp.z;
 
       const distToWp = Math.hypot(wp.x - this.posX, wp.z - this.posZ);
       if (distToWp < 6.5) {
+        if (this.rthActive) {
+          this.rthActive = false;
+        }
         this.activeWaypointIdx = (this.activeWaypointIdx + 1) % this.waypoints.length;
       }
 
@@ -789,7 +970,8 @@ export class TelemetryEngine {
       if (headingErr > 180) headingErr -= 360;
       if (headingErr < -180) headingErr += 360;
 
-      targetSpeed = isUAV ? 8.6 : 2.1;
+      const cruiseMul = mitCap ? 0.6 : 1.0;
+      targetSpeed = (isUAV ? 8.6 : 2.1) * cruiseMul;
       targetYawRate = clamp(headingErr * 0.9, isUAV ? -26 : -14, isUAV ? 26 : 14);
       const turnBank = isUAV ? targetYawRate * 0.72 : targetYawRate * 0.42;
       const distBuffetRoll =
@@ -800,7 +982,7 @@ export class TelemetryEngine {
         (this.highDisturbance ? (isUAV ? 5.2 : 3.4) : isUAV ? 1.1 : 0.5);
 
       targetRoll = turnBank + distBuffetRoll;
-      targetPitch = (isUAV ? -5.8 : -2.6) + distBuffetPitch;
+      targetPitch = (isUAV ? -5.8 : -2.6) * cruiseMul + distBuffetPitch;
     }
 
     if (fImu > 0) {
@@ -844,8 +1026,38 @@ export class TelemetryEngine {
       this.posZ *= pull;
     }
 
-    // 3. Thrust Limit Cap from Battery Voltage Sag
-    const targetThrustCap = clamp(100 - fBat * 42, 56, 100);
+    // Update V-Formation Wingmen when SWARM_X3 active
+    if (this.swarmMode === 'SWARM_X3') {
+      const fx = Math.sin(yawRad);
+      const fz = Math.cos(yawRad);
+      const rx = fz;
+      const rz = -fx;
+      const offsets = [
+        { side: -11, aft: -10, yOff: 0.16 },
+        { side: 11, aft: -10, yOff: -0.1 },
+      ];
+      this.wingmen = this.wingmen.map((wm, idx) => {
+        const off = offsets[idx];
+        const tgtX = this.posX + fx * off.aft + rx * off.side;
+        const tgtZ = this.posZ + fz * off.aft + rz * off.side;
+        const nx = lerp(wm.x, tgtX, dt * 3.6);
+        const nz = lerp(wm.z, tgtZ, dt * 3.6);
+        return {
+          ...wm,
+          x: nx,
+          z: nz,
+          yOffset: off.yOff + Math.sin(t * 2.2 + idx * 1.7) * 0.04,
+          roll: lerp(wm.roll, this.roll, dt * 5),
+          pitch: lerp(wm.pitch, this.pitch, dt * 5),
+          yaw: this.yaw,
+          spacingM: Math.hypot(nx - this.posX, nz - this.posZ),
+        };
+      });
+    }
+
+    // 3. Thrust Limit Cap from Battery Voltage Sag (mitigated by CAP_CRUISE)
+    const sagRelief = mitCap ? 0.58 : 1.0;
+    const targetThrustCap = clamp(100 - fBat * 42 * sagRelief, 56, 100);
     this.thrustCapPct = lerp(this.thrustCapPct, targetThrustCap, dt * 6);
 
     // 4. Vertical position (Altitude AGL or Depth BSL)
@@ -937,31 +1149,38 @@ export class TelemetryEngine {
     this.soc = clamp(this.soc - (this.current * dt) / 480, 5, 100);
     const restingVoltage = 22.2 + (this.soc / 100) * 2.95;
     const ohmicSag = this.current * 0.022;
-    const injectedSag = fBat * (4.8 + Math.sin(t * 3.8) * 0.35 + Math.cos(t * 7.2) * 0.15);
+    const injectedSag =
+      fBat *
+      (mitCap ? 2.1 : 4.8) *
+      (1 + Math.sin(t * 3.8) * 0.07 + Math.cos(t * 7.2) * 0.03);
     const targetSag = ohmicSag + injectedSag;
     this.sagVolts = lerp(this.sagVolts, targetSag, dt * 6);
     const targetVoltage = clamp(restingVoltage - this.sagVolts, 16.8, 25.4);
     this.voltage = lerp(this.voltage, targetVoltage, dt * 7);
 
     // 7. Nav Confidence, Position Uncertainty, IMU Innovation & Link
+    const flowScale = mitFlow ? 0.36 : 1.0;
+    const rthLinkRelief = mitRth ? 0.55 : 1.0;
     this.imuInnovation = lerp(
       this.imuInnovation,
-      0.35 + gustFactor * 1.4 + fImu * 14.5 + Math.abs(Math.sin(t * 5.2)) * fImu * 2.5,
+      (0.35 + gustFactor * 1.4 + fImu * 14.5 + Math.abs(Math.sin(t * 5.2)) * fImu * 2.5) *
+        flowScale,
       dt * 5
     );
 
     const targetUncertainty =
-      (isUAV ? 0.35 : 0.45) +
-      gustFactor * 0.65 +
-      Math.pow(fNav, 1.3) * 24.5 +
-      fImu * 6.5;
+      ((isUAV ? 0.35 : 0.45) +
+        gustFactor * 0.65 +
+        Math.pow(fNav, 1.3) * 24.5 +
+        fImu * 6.5) *
+      flowScale;
     this.posUncertaintyM = lerp(this.posUncertaintyM, targetUncertainty, dt * 4.5);
 
     const targetConfidence = clamp(
       99.2 -
-        fNav * 78 -
-        fImu * 34 -
-        fPkt * 24 -
+        fNav * 78 * flowScale -
+        fImu * 34 * flowScale -
+        fPkt * 24 * rthLinkRelief -
         gustFactor * 4.5 +
         Math.sin(t * 1.8) * (fNav > 0.1 ? 3.5 : 0.4),
       4,
@@ -969,14 +1188,18 @@ export class TelemetryEngine {
     );
     this.navConfidence = lerp(this.navConfidence, targetConfidence, dt * 6);
 
-    const targetLoss = clamp(0.1 + fPkt * 86 + (Math.sin(t * 4.5) + 1) * fPkt * 5, 0, 99);
+    const targetLoss = clamp(
+      0.1 + (fPkt * 86 + (Math.sin(t * 4.5) + 1) * fPkt * 5) * rthLinkRelief,
+      0,
+      99
+    );
     this.packetLossPct = lerp(this.packetLossPct, targetLoss, dt * 6);
 
     const baseLatency = isUAV ? 16 : 28;
     const jitter =
       (Math.sin(t * 6.2) * 0.5 + Math.cos(t * 9.7) * 0.5 + 1) *
-      (4 + fPkt * 165 + fNav * 28);
-    const targetLatency = baseLatency + fPkt * 420 + fNav * 65 + jitter;
+      (4 + fPkt * 165 * rthLinkRelief + fNav * 28);
+    const targetLatency = baseLatency + fPkt * 420 * rthLinkRelief + fNav * 65 * flowScale + jitter;
     this.latencyMs = lerp(this.latencyMs, targetLatency, dt * 5.5);
 
     this.tetherTensionN = lerp(
@@ -1181,12 +1404,22 @@ export class TelemetryEngine {
 
     const causalChain = this.buildCausalChain(fBat, fNav, fImu, fPkt, isUAV, isFailsafe, isHold);
 
+    const avgSpacing =
+      this.swarmMode === 'SWARM_X3'
+        ? this.wingmen.reduce((acc, w) => acc + w.spacingM, 0) / this.wingmen.length
+        : 0;
+
     const snapshot: TelemetrySnapshot = {
       timestampMs: Date.now(),
       missionElapsedSec: this.missionElapsedSec,
       vehicleMode: this.vehicleMode,
       flightMode: this.flightMode,
       prevFlightMode: this.prevFlightMode,
+      swarmMode: this.swarmMode,
+      wingmen: this.wingmen.map((w) => ({ ...w })),
+      formationSpacingM: avgSpacing,
+      rthActive: this.rthActive,
+      activeMitigations: Array.from(this.activeMitigations),
       scenario: this.scenario,
       cascadeActive: this.cascadeActive,
       cascadeStageLabel: this.cascadeStageLabel,
