@@ -6,12 +6,14 @@ import {
   ChevronUp,
   Compass,
   Radio,
+  Radar,
   RotateCcw,
   ShieldAlert,
   Waves,
   Wind,
   Zap,
 } from 'lucide-react';
+import { avionicsAudio } from '../audio/avionicsAudio';
 import {
   FaultConfig,
   FaultKey,
@@ -28,6 +30,7 @@ interface FaultInjectionPanelProps {
   ) => void;
   onSelectScenario: (preset: Exclude<ScenarioPreset, 'CUSTOM'>) => void;
   onTriggerCascade: () => void;
+  onSpawnObstacle: () => void;
 }
 
 export const FaultInjectionPanel: React.FC<FaultInjectionPanelProps> = ({
@@ -36,6 +39,7 @@ export const FaultInjectionPanel: React.FC<FaultInjectionPanelProps> = ({
   onUpdateFault,
   onSelectScenario,
   onTriggerCascade,
+  onSpawnObstacle,
 }) => {
   const [collapsed, setCollapsed] = useState(false);
   const isUAV = snapshot.vehicleMode === 'UAV';
@@ -126,27 +130,45 @@ export const FaultInjectionPanel: React.FC<FaultInjectionPanelProps> = ({
       </div>
 
       {/* Quick Demo Action Bar */}
-      <div className="demo-action-row">
+      <div className="demo-action-row demo-action-3">
         <button
           type="button"
           className={`demo-btn demo-cascade ${
             snapshot.cascadeActive ? 'running' : ''
           }`}
-          onClick={onTriggerCascade}
+          onClick={() => {
+            avionicsAudio.playClick();
+            onTriggerCascade();
+          }}
         >
-          <Zap size={13} />
-          <span>
-            {snapshot.cascadeActive ? 'CASCADE RUNNING' : 'TRIGGER CASCADE FAULT'}
-          </span>
+          <Zap size={12} />
+          <span>{snapshot.cascadeActive ? 'CASCADE' : 'CASCADE FAULT'}</span>
+        </button>
+
+        <button
+          type="button"
+          className={`demo-btn demo-obstacle ${
+            snapshot.obstacle.active ? 'active' : ''
+          }`}
+          onClick={() => {
+            avionicsAudio.playClick();
+            onSpawnObstacle();
+          }}
+        >
+          <Radar size={12} />
+          <span>{snapshot.obstacle.active ? 'CLEAR OBSTACLE' : 'SPAWN OBSTACLE'}</span>
         </button>
 
         <button
           type="button"
           className="demo-btn demo-reset"
-          onClick={() => onSelectScenario('NOMINAL_PATROL')}
+          onClick={() => {
+            avionicsAudio.playClick();
+            onSelectScenario('NOMINAL_PATROL');
+          }}
         >
-          <RotateCcw size={13} />
-          <span>RESET NOMINAL</span>
+          <RotateCcw size={12} />
+          <span>RESET</span>
         </button>
       </div>
 

@@ -1,6 +1,18 @@
-import React from 'react';
-import { AlertTriangle, Anchor, Lock, Plane, Radio, ShieldAlert } from 'lucide-react';
+import React, { useState } from 'react';
 import {
+  AlertTriangle,
+  Anchor,
+  Lock,
+  Plane,
+  Radio,
+  ShieldAlert,
+  SlidersHorizontal,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
+import { avionicsAudio } from '../audio/avionicsAudio';
+import {
+  FailsafeLimits,
   FlightMode,
   TelemetrySnapshot,
   VEHICLE_LABELS,
@@ -9,6 +21,9 @@ import {
 
 interface TopCommandBarProps {
   snapshot: TelemetrySnapshot;
+  audioEnabled: boolean;
+  onToggleAudio: () => void;
+  onUpdateLimits: (patch: Partial<FailsafeLimits>) => void;
   onChangeVehicleMode: (mode: VehicleMode) => void;
   onChangeFlightMode: (mode: FlightMode) => void;
 }
@@ -23,12 +38,17 @@ function formatMissionTime(sec: number): string {
 
 export const TopCommandBar: React.FC<TopCommandBarProps> = ({
   snapshot,
+  audioEnabled,
+  onToggleAudio,
+  onUpdateLimits,
   onChangeVehicleMode,
   onChangeFlightMode,
 }) => {
+  const [limitsOpen, setLimitsOpen] = useState(false);
   const labels = VEHICLE_LABELS[snapshot.vehicleMode];
   const isFailsafe = snapshot.flightMode === 'SAFE_FAILSAFE';
   const hasFault = snapshot.activeFaultCount > 0 || isFailsafe;
+  const isUAV = snapshot.vehicleMode === 'UAV';
 
   return (
     <header className="topbar">
@@ -50,7 +70,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <button
             type="button"
             className={`mode-btn ${snapshot.vehicleMode === 'UAV' ? 'active uav' : ''}`}
-            onClick={() => onChangeVehicleMode('UAV')}
+            onClick={() => {
+              avionicsAudio.playClick();
+              onChangeVehicleMode('UAV');
+            }}
           >
             <Plane size={12} />
             <span>UAV DRONE</span>
@@ -58,7 +81,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <button
             type="button"
             className={`mode-btn ${snapshot.vehicleMode === 'ROV' ? 'active rov' : ''}`}
-            onClick={() => onChangeVehicleMode('ROV')}
+            onClick={() => {
+              avionicsAudio.playClick();
+              onChangeVehicleMode('ROV');
+            }}
           >
             <Anchor size={12} />
             <span>UNDERWATER ROV</span>
@@ -83,7 +109,7 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
           <span className="top-stat-k">BUS / CAP</span>
           <span
             className={`top-stat-v ${
-              snapshot.power.voltage < 20.8
+              snapshot.power.voltage < snapshot.limits.critVoltRth
                 ? 'text-crit'
                 : snapshot.power.voltage < 22.2
                   ? 'text-warn'
@@ -112,8 +138,98 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
         </div>
       </div>
 
-      {/* Right Fault Status + Flight Mode Selector & Badge */}
+      {/* Right Tools: LIMITS Popover, AUDIO Toggle, Fault Pill, Flight Mode */}
       <div className="topbar-right">
+        <div className="limits-wrap">
+          <button
+            type="button"
+            className={`top-tool-btn mono ${limitsOpen ? 'active' : ''}`}
+            onClick={() => {
+              avionicsAudio.playClick();
+              setLimitsOpen((o) => !o);
+            }}
+            title="Configure live failsafe thresholds"
+          >
+            <SlidersHorizontal size={11} />
+            <span>LIMITS</span>
+          </button>
+
+          {limitsOpen && (
+            <div className="limits-popover glass-panel mono">
+              <div className="limits-head">
+                <span>FAILSAFE GATE THRESHOLDS</span>
+                <button
+                  type="button"
+                  className="btn-ghost-xs"
+                  onClick={() => setLimitsOpen(false)}
+                >
+                  CLOSE
+                </button>
+              </div>
+              <label className="limit-field">
+                <div className="limit-row">
+                  <span>Critical Volt RTH</span>
+                  <span className="text-crit">{snapshot.limits.critVoltRth.toFixed(1)} V</span>
+                </div>
+                <input
+                  type="range"
+                  min={18.5}
+                  max={24.4}
+                  step={0.1}
+                  value={snapshot.limits.critVoltRth}
+                  onChange={(e) =>
+                    onUpdateLimits({ critVoltRth: Number(e.target.value) })
+                  }
+                />
+              </label>
+
+              <label className="limit-field">
+                <div className="limit-row">
+                  <span>Max {isUAV ? 'Wind' : 'Current'} Override</span>
+                  <span className="text-warn">{snapshot.limits.maxDisturbanceMs.toFixed(1)} m/s</span>
+                </div>
+                <input
+                  type="range"
+                  min={isUAV ? 6 : 0.8}
+                  max={isUAV ? 25 : 4.5}
+                  step={0.2}
+                  value={snapshot.limits.maxDisturbanceMs}
+                  onChange={(e) =>
+                    onUpdateLimits({ maxDisturbanceMs: Number(e.target.value) })
+                  }
+                />
+              </label>
+
+              <label className="limit-field">
+                <div className="limit-row">
+                  <span>EKF Gate Limit</span>
+                  <span className="text-warn">{snapshot.limits.ekfGateDeg.toFixed(1)}°</span>
+                </div>
+                <input
+                  type="range"
+                  min={3.0}
+                  max={20.0}
+                  step={0.5}
+                  value={snapshot.limits.ekfGateDeg}
+                  onChange={(e) =>
+                    onUpdateLimits({ ekfGateDeg: Number(e.target.value) })
+                  }
+                />
+              </label>
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          className={`top-tool-btn mono ${audioEnabled ? 'audio-on' : ''}`}
+          onClick={onToggleAudio}
+          title={audioEnabled ? 'Mute avionics audio' : 'Enable avionics audio cues'}
+        >
+          {audioEnabled ? <Volume2 size={11} /> : <VolumeX size={11} />}
+          <span>{audioEnabled ? 'AUDIO' : 'MUTED'}</span>
+        </button>
+
         <div
           className={`fault-status-pill mono ${
             isFailsafe ? 'fs-crit pulse-crit' : hasFault ? 'fs-warn' : 'fs-ok'
@@ -135,7 +251,10 @@ export const TopCommandBar: React.FC<TopCommandBarProps> = ({
               className={`fm-btn fm-${m.toLowerCase()} ${
                 snapshot.flightMode === m ? 'is-active' : ''
               }`}
-              onClick={() => onChangeFlightMode(m)}
+              onClick={() => {
+                avionicsAudio.playClick();
+                onChangeFlightMode(m);
+              }}
             >
               {m === 'SAFE_FAILSAFE' && <ShieldAlert size={11} />}
               <span>{m === 'SAFE_FAILSAFE' ? 'FAILSAFE' : m}</span>

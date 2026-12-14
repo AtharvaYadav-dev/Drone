@@ -52,6 +52,35 @@ export interface ChartEventMarker {
   severity: 'info' | 'warn' | 'crit';
 }
 
+export interface WaypointNode {
+  id: string;
+  label: string;
+  x: number; // meters East
+  z: number; // meters North
+}
+
+export interface ObstacleState {
+  active: boolean;
+  detected: boolean;
+  rerouting: boolean;
+  x: number; // meters East
+  z: number; // meters North
+  radiusM: number;
+  distanceM: number;
+  avoidanceArc: Array<{ x: number; z: number }>;
+}
+
+export interface FailsafeLimits {
+  critVoltRth: number; // Volts (default 20.6)
+  maxDisturbanceMs: number; // m/s (18.0 UAV / 3.2 ROV)
+  ekfGateDeg: number; // deg (default 11.0)
+}
+
+export interface BlackboxFrame {
+  t: number;
+  snapshot: TelemetrySnapshot;
+}
+
 export interface CausalChainState {
   cause: string;
   limit: string;
@@ -70,6 +99,15 @@ export interface TelemetrySnapshot {
   cascadeStageLabel: string;
   activeFaultCount: number;
   causalChain: CausalChainState;
+  position: {
+    x: number; // meters East from HOME
+    z: number; // meters North from HOME
+  };
+  waypoints: WaypointNode[];
+  activeWaypointIdx: number;
+  geofenceRadiusM: number;
+  obstacle: ObstacleState;
+  limits: FailsafeLimits;
   attitude: {
     roll: number; // deg (-180..180)
     pitch: number; // deg (-90..90)

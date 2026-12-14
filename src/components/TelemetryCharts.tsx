@@ -9,6 +9,7 @@ import {
 interface TelemetryChartsProps {
   historyRef: React.MutableRefObject<TelemetryPoint[]>;
   markersRef: React.MutableRefObject<ChartEventMarker[]>;
+  replayTimeRef: React.MutableRefObject<number | null>;
   snapshot: TelemetrySnapshot;
 }
 
@@ -24,10 +25,12 @@ interface RollingChartProps {
     w: number,
     h: number,
     pts: TelemetryPoint[],
-    markers: ChartEventMarker[]
+    markers: ChartEventMarker[],
+    replayTime: number | null
   ) => void;
   historyRef: React.MutableRefObject<TelemetryPoint[]>;
   markersRef: React.MutableRefObject<ChartEventMarker[]>;
+  replayTimeRef: React.MutableRefObject<number | null>;
   depsKey: string;
 }
 
@@ -41,6 +44,7 @@ const RollingChartCard: React.FC<RollingChartProps> = ({
   draw,
   historyRef,
   markersRef,
+  replayTimeRef,
   depsKey,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -74,7 +78,14 @@ const RollingChartCard: React.FC<RollingChartProps> = ({
         ctx.save();
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, w, h);
-        drawRef.current(ctx, w, h, historyRef.current, markersRef.current);
+        drawRef.current(
+          ctx,
+          w,
+          h,
+          historyRef.current,
+          markersRef.current,
+          replayTimeRef.current
+        );
         ctx.restore();
       }
       animId = requestAnimationFrame(frame);
@@ -85,7 +96,7 @@ const RollingChartCard: React.FC<RollingChartProps> = ({
       cancelAnimationFrame(animId);
       obs.disconnect();
     };
-  }, [historyRef, markersRef, depsKey]);
+  }, [historyRef, markersRef, replayTimeRef, depsKey]);
 
   return (
     <div className="panel glass-panel chart-card">
@@ -185,6 +196,35 @@ function drawEventMarkers(
   ctx.restore();
 }
 
+function drawReplayCursor(
+  ctx: CanvasRenderingContext2D,
+  pts: TelemetryPoint[],
+  replayTime: number | null,
+  padL: number,
+  padT: number,
+  plotW: number,
+  plotH: number
+) {
+  if (replayTime === null || pts.length < 2) return;
+  const tMin = pts[0].t;
+  const tMax = pts[pts.length - 1].t;
+  if (replayTime < tMin || replayTime > tMax) return;
+  const x = padL + ((replayTime - tMin) / Math.max(0.1, tMax - tMin)) * plotW;
+
+  ctx.save();
+  ctx.strokeStyle = '#F59E0B';
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(x, padT);
+  ctx.lineTo(x, padT + plotH);
+  ctx.stroke();
+  ctx.fillStyle = '#F59E0B';
+  ctx.beginPath();
+  ctx.arc(x, padT + 3, 2.8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
 function drawLiveDot(
   ctx: CanvasRenderingContext2D,
   x: number,
@@ -210,13 +250,14 @@ function drawLiveDot(
 export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
   historyRef,
   markersRef,
+  replayTimeRef,
   snapshot,
 }) => {
   const labels = VEHICLE_LABELS[snapshot.vehicleMode];
   const isUAV = snapshot.vehicleMode === 'UAV';
 
   const batState: 'ok' | 'warn' | 'crit' =
-    snapshot.power.voltage < 20.8
+    snapshot.power.voltage < snapshot.limits.critVoltRth
       ? 'crit'
       : snapshot.power.voltage < 22.2
         ? 'warn'
@@ -249,8 +290,9 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
         secondaryValue={`${snapshot.power.current.toFixed(1)}A • ${snapshot.power.soc.toFixed(0)}% • CAP ${Math.round(snapshot.power.thrustCapPct)}%`}
         historyRef={historyRef}
         markersRef={markersRef}
-        depsKey="bat"
-        draw={(ctx, w, h, pts, markers) => {
+        replayTimeRef={replayTimeRef}
+        depsKey={`bat-${snapshot.limits.critVoltRth}`}
+        draw={(ctx, w, h, pts, markers, replayTime) => {
           const padL = 32;
           const padR = 8;
           const padT = 6;
@@ -262,12 +304,13 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
           const toY = (v: number) =>
             padT + (1 - Math.max(0, Math.min(1, (v - vMin) / (vMax - vMin)))) * plotH;
 
-          const yCrit = toY(20.6);
+          const yCrit = toY(snapshot.limits.critVoltRth);
           ctx.fillStyle = 'rgba(255, 59, 48, 0.06)';
           ctx.fillRect(padL, yCrit, plotW, padT + plotH - yCrit);
 
           drawGrid(ctx, padL, padR, padT, padB, w, h, [0, 0.33, 0.66, 1]);
           drawEventMarkers(ctx, pts, markers, padL, padT, plotW, plotH);
+          drawReplayCursor(ctx, pts, replayTime, padL, padT, plotW, plotH);
 
           ctx.font = '500 8.5px "JetBrains Mono", monospace';
           ctx.fillStyle = '#64748B';
@@ -348,8 +391,9 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
         }
         historyRef={historyRef}
         markersRef={markersRef}
+        replayTimeRef={replayTimeRef}
         depsKey={snapshot.vehicleMode}
-        draw={(ctx, w, h, pts, markers) => {
+        draw={(ctx, w, h, pts, markers, replayTime) => {
           const padL = 32;
           const padR = 8;
           const padT = 6;
@@ -366,6 +410,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
           drawGrid(ctx, padL, padR, padT, padB, w, h, [0, 0.33, 0.66, 1]);
           drawEventMarkers(ctx, pts, markers, padL, padT, plotW, plotH);
+          drawReplayCursor(ctx, pts, replayTime, padL, padT, plotW, plotH);
 
           ctx.font = '500 8.5px "JetBrains Mono", monospace';
           ctx.fillStyle = '#64748B';
@@ -438,8 +483,9 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
         secondaryValue={`LOSS ${snapshot.link.packetLossPct.toFixed(0)}% • ${snapshot.nav.primaryCount} ${snapshot.nav.primaryLabel} • ±${snapshot.nav.posUncertaintyM.toFixed(1)}m`}
         historyRef={historyRef}
         markersRef={markersRef}
+        replayTimeRef={replayTimeRef}
         depsKey="conf"
-        draw={(ctx, w, h, pts, markers) => {
+        draw={(ctx, w, h, pts, markers, replayTime) => {
           const padL = 32;
           const padR = 30;
           const padT = 6;
@@ -458,6 +504,7 @@ export const TelemetryCharts: React.FC<TelemetryChartsProps> = ({
 
           drawGrid(ctx, padL, padR, padT, padB, w, h, [0, 0.5, 1]);
           drawEventMarkers(ctx, pts, markers, padL, padT, plotW, plotH);
+          drawReplayCursor(ctx, pts, replayTime, padL, padT, plotW, plotH);
 
           ctx.font = '500 8.5px "JetBrains Mono", monospace';
           ctx.fillStyle = '#CBD5E1';

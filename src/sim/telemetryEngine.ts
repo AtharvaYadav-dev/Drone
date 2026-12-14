@@ -1,15 +1,20 @@
+import { avionicsAudio } from '../audio/avionicsAudio';
 import {
   ActuatorState,
+  BlackboxFrame,
   ChartEventMarker,
+  FailsafeLimits,
   FaultConfig,
   FaultKey,
   FlightMode,
   LogEvent,
+  ObstacleState,
   ScenarioPreset,
   TelemetryPoint,
   TelemetrySnapshot,
   TelemetryWarning,
   VehicleMode,
+  WaypointNode,
 } from '../types/telemetry';
 
 export const DEFAULT_FAULTS: FaultConfig = {
@@ -46,7 +51,39 @@ export class TelemetryEngine {
   private lastChartSampleSec = -1;
   private chartHistory: TelemetryPoint[] = [];
   private chartMarkers: ChartEventMarker[] = [];
+  private blackboxFrames: BlackboxFrame[] = [];
   private readonly maxHistoryPoints = 240;
+  private readonly maxBlackboxFrames = 300; // 30s at 10Hz
+
+  // Mission Navigation, Waypoints & Dynamic Obstacle
+  private readonly waypoints: WaypointNode[] = [
+    { id: 'HOME', label: 'HOME/RTH', x: 0, z: -26 },
+    { id: 'WP-01', label: 'WP-01', x: 32, z: -4 },
+    { id: 'WP-02', label: 'WP-02', x: 16, z: 32 },
+    { id: 'WP-03', label: 'WP-03', x: -30, z: 16 },
+  ];
+  private activeWaypointIdx = 1;
+  private readonly geofenceRadiusM = 58;
+  private posX = 4;
+  private posZ = -18;
+  private obstacle: ObstacleState = {
+    active: false,
+    detected: false,
+    rerouting: false,
+    x: 0,
+    z: 0,
+    radiusM: 8.5,
+    distanceM: 99,
+    avoidanceArc: [],
+  };
+  private obstacleElapsed = 0;
+
+  // Live Operator Failsafe Limits
+  private limits: FailsafeLimits = {
+    critVoltRth: 20.6,
+    maxDisturbanceMs: 18.0,
+    ekfGateDeg: 11.0,
+  };
 
   // Continuous physical state
   private roll = 0;
@@ -145,6 +182,109 @@ export class TelemetryEngine {
     return this.chartMarkers;
   }
 
+  public getBlackboxFrames(): BlackboxFrame[] {
+    return this.blackboxFrames;
+  }
+
+  public getLimits(): FailsafeLimits {
+    return this.limits;
+  }
+
+  public setLimits(patch: Partial<FailsafeLimits>) {
+    this.limits = { ...this.limits, ...patch };
+    this.pushLog(
+      'INFO',
+      'LIM',
+      `Thresholds updated: V_CRIT=${this.limits.critVoltRth.toFixed(1)}V, DIST_MAX=${this.limits.maxDisturbanceMs.toFixed(1)}m/s, EKF_GATE=${this.limits.ekfGateDeg.toFixed(1)}°`
+    );
+    this.evaluateFailsafeTransitions();
+  }
+
+  public spawnObstacle() {
+    if (this.obstacle.active) {
+      this.clearObstacle(false);
+      return;
+    }
+    const wp = this.waypoints[this.activeWaypointIdx];
+    const dx = wp.x - this.posX;
+    const dz = wp.z - this.posZ;
+    const dist = Math.hypot(dx, dz) || 1;
+    const placeDist = Math.min(20, Math.max(12, dist * 0.52));
+    const ox = this.posX + (dx / dist) * placeDist;
+    const oz = this.posZ + (dz / dist) * placeDist;
+
+    // Precompute lateral avoidance arc around hazard
+    const perpX = -(dz / dist);
+    const perpZ = dx / dist;
+    const arcPts: Array<{ x: number; z: number }> = [];
+    for (let i = 0; i <= 10; i++) {
+      const s = i / 10;
+      const along = (s - 0.1) * (placeDist + 14);
+      const lateral = Math.sin(s * Math.PI) * 14.5;
+      arcPts.push({
+        x: this.posX + (dx / dist) * along + perpX * lateral,
+        z: this.posZ + (dz / dist) * along + perpZ * lateral,
+      });
+    }
+
+    this.obstacle = {
+      active: true,
+      detected: false,
+      rerouting: false,
+      x: ox,
+      z: oz,
+      radiusM: 8.5,
+      distanceM: placeDist,
+      avoidanceArc: arcPts,
+    };
+    this.obstacleElapsed = 0;
+    this.pushLog('INFO', 'SIM', 'Dynamic hazard injected along active flight corridor');
+  }
+
+  public clearObstacle(logClear = true) {
+    if (!this.obstacle.active) return;
+    this.obstacle = {
+      active: false,
+      detected: false,
+      rerouting: false,
+      x: 0,
+      z: 0,
+      radiusM: 8.5,
+      distanceM: 99,
+      avoidanceArc: [],
+    };
+    if (logClear) {
+      this.pushLog('INFO', 'NAV', 'HAZARD CLEARED // RESUMING NOMINAL CORRIDOR');
+    }
+  }
+
+  public exportBlackboxJson(): string {
+    return JSON.stringify(
+      {
+        exportedAt: new Date().toISOString(),
+        platform: this.vehicleMode,
+        flightMode: this.flightMode,
+        limits: this.limits,
+        events: this.logs,
+        frames: this.blackboxFrames.map((f) => ({
+          t: Number(f.t.toFixed(2)),
+          mode: f.snapshot.flightMode,
+          roll: Number(f.snapshot.attitude.roll.toFixed(2)),
+          pitch: Number(f.snapshot.attitude.pitch.toFixed(2)),
+          yaw: Number(f.snapshot.attitude.yaw.toFixed(2)),
+          verticalPos: Number(f.snapshot.verticalPos.toFixed(2)),
+          voltage: Number(f.snapshot.power.voltage.toFixed(2)),
+          confidence: Number(f.snapshot.nav.confidence.toFixed(1)),
+          latencyMs: Number(f.snapshot.link.latencyMs.toFixed(1)),
+          posX: Number(f.snapshot.position.x.toFixed(2)),
+          posZ: Number(f.snapshot.position.z.toFixed(2)),
+        })),
+      },
+      null,
+      2
+    );
+  }
+
   private pushChartMarker(label: string, severity: ChartEventMarker['severity']) {
     const last = this.chartMarkers[this.chartMarkers.length - 1];
     if (last && Math.abs(last.t - this.missionElapsedSec) < 0.25 && last.label === label) {
@@ -174,6 +314,7 @@ export class TelemetryEngine {
       this.targetVerticalPos = this.flightMode === 'SAFE_FAILSAFE' ? 0.0 : 85.0;
       this.verticalVel = 0;
       this.disturbanceSpeed = this.highDisturbance ? 2.4 : 0.45;
+      this.limits = { ...this.limits, maxDisturbanceMs: 3.2 };
       this.actuatorOutputs = [44, 45, 22, 21, 38, 39];
       this.actuatorTemps = [24, 24, 21, 21, 23, 23];
       this.pushLog(
@@ -186,6 +327,7 @@ export class TelemetryEngine {
       this.targetVerticalPos = this.flightMode === 'SAFE_FAILSAFE' ? 0.5 : 42.0;
       this.verticalVel = 0;
       this.disturbanceSpeed = this.highDisturbance ? 13.8 : 3.4;
+      this.limits = { ...this.limits, maxDisturbanceMs: 18.0 };
       this.actuatorOutputs = [54, 55, 52, 53, 0, 0];
       this.actuatorTemps = [41, 42, 40, 41, 28, 28];
       this.pushLog(
@@ -398,11 +540,18 @@ export class TelemetryEngine {
     const imu = this.effectiveFault('imuDrift');
     const pkt = this.effectiveFault('packetLoss');
 
-    if (bat >= 0.72) return 'CRITICAL BATTERY SAG';
+    if (bat >= 0.72 || this.voltage < this.limits.critVoltRth) {
+      return `CRITICAL VOLTAGE (< ${this.limits.critVoltRth.toFixed(1)}V)`;
+    }
     if (nav >= 0.8) {
       return this.vehicleMode === 'UAV' ? 'GNSS NAV LOSS' : 'DVL BOTTOM-LOCK LOSS';
     }
-    if (imu >= 0.78) return 'IMU ATTITUDE DIVERGENCE';
+    if (imu >= 0.78 || this.imuInnovation > this.limits.ekfGateDeg) {
+      return `IMU EKF GATE (> ${this.limits.ekfGateDeg.toFixed(1)}°)`;
+    }
+    if (this.disturbanceSpeed > this.limits.maxDisturbanceMs) {
+      return `ENV OVERRIDE (> ${this.limits.maxDisturbanceMs.toFixed(1)} m/s)`;
+    }
     if (pkt >= 0.74) return 'TELEMETRY LINK LOSS';
     if (nav * 0.45 + imu * 0.35 + pkt * 0.35 >= 0.78) {
       return 'MULTI-SENSOR CONFIDENCE COLLAPSE';
@@ -433,6 +582,7 @@ export class TelemetryEngine {
         this.prevFlightMode = prev;
         this.flightMode = 'SAFE_FAILSAFE';
         this.pushChartMarker('FAILSAFE', 'crit');
+        avionicsAudio.playMasterCaution();
         const action =
           this.vehicleMode === 'UAV' ? 'auto-land descent' : 'emergency surface';
         this.pushLog(
@@ -452,6 +602,7 @@ export class TelemetryEngine {
         this.prevFlightMode = prev;
         this.flightMode = 'HOLD';
         this.pushChartMarker('HOLD', 'warn');
+        avionicsAudio.playCaution();
         this.pushLog(
           'WARN',
           'FSM',
@@ -566,11 +717,36 @@ export class TelemetryEngine {
       1
     );
 
-    // 2. Target Attitude & Motion
+    // 2. Waypoint Navigation, Obstacle Avoidance & Attitude Motion
     let targetYawRate = 0;
     let targetRoll = 0;
     let targetPitch = 0;
     let targetSpeed = 0;
+
+    // Obstacle detection & autonomous avoidance steering
+    if (this.obstacle.active) {
+      this.obstacleElapsed += dt;
+      const dxObs = this.obstacle.x - this.posX;
+      const dzObs = this.obstacle.z - this.posZ;
+      const distObs = Math.hypot(dxObs, dzObs);
+      this.obstacle.distanceM = distObs;
+
+      if (!this.obstacle.detected && distObs <= 22) {
+        this.obstacle.detected = true;
+        this.obstacle.rerouting = true;
+        this.pushChartMarker('REROUTE', 'warn');
+        avionicsAudio.playCaution();
+        this.pushLog(
+          'WARN',
+          'NAV',
+          `OBSTACLE DETECTED (${distObs.toFixed(1)}m) // REROUTING AROUND HAZARD`
+        );
+      }
+
+      if (this.obstacle.detected && (this.obstacleElapsed > 9.5 || (this.obstacleElapsed > 3.5 && distObs > 17))) {
+        this.clearObstacle(true);
+      }
+    }
 
     if (isFailsafe) {
       this.targetVerticalPos = isUAV ? 0.5 : 0.0;
@@ -586,11 +762,36 @@ export class TelemetryEngine {
       targetRoll = Math.sin(relHeadingRad) * this.disturbanceSpeed * leanGain;
       targetPitch = -Math.cos(relHeadingRad) * this.disturbanceSpeed * leanGain;
     } else {
-      targetSpeed = isUAV ? 8.6 : 1.85;
-      targetYawRate = isUAV
-        ? Math.sin(t * 0.32) * 14.5
-        : Math.sin(t * 0.24) * 7.2;
-      const turnBank = isUAV ? targetYawRate * 0.85 : targetYawRate * 0.45;
+      // Steer toward active waypoint (with lateral obstacle avoidance offset if rerouting)
+      const wp = this.waypoints[this.activeWaypointIdx];
+      let steerX = wp.x;
+      let steerZ = wp.z;
+
+      const distToWp = Math.hypot(wp.x - this.posX, wp.z - this.posZ);
+      if (distToWp < 6.5) {
+        this.activeWaypointIdx = (this.activeWaypointIdx + 1) % this.waypoints.length;
+      }
+
+      if (this.obstacle.active && this.obstacle.rerouting) {
+        const dxObs = this.obstacle.x - this.posX;
+        const dzObs = this.obstacle.z - this.posZ;
+        const dObs = Math.hypot(dxObs, dzObs) || 1;
+        const perpX = -(dzObs / dObs);
+        const perpZ = dxObs / dObs;
+        const avoidWeight = clamp(1 - (dObs - 6) / 18, 0, 1);
+        steerX = this.obstacle.x + perpX * 15 * avoidWeight + (wp.x - this.obstacle.x) * 0.35;
+        steerZ = this.obstacle.z + perpZ * 15 * avoidWeight + (wp.z - this.obstacle.z) * 0.35;
+      }
+
+      const desiredBearingRad = Math.atan2(steerX - this.posX, steerZ - this.posZ);
+      const desiredBearingDeg = wrap360((desiredBearingRad * 180) / Math.PI);
+      let headingErr = desiredBearingDeg - this.yaw;
+      if (headingErr > 180) headingErr -= 360;
+      if (headingErr < -180) headingErr += 360;
+
+      targetSpeed = isUAV ? 8.6 : 2.1;
+      targetYawRate = clamp(headingErr * 0.9, isUAV ? -26 : -14, isUAV ? 26 : 14);
+      const turnBank = isUAV ? targetYawRate * 0.72 : targetYawRate * 0.42;
       const distBuffetRoll =
         (Math.sin(t * 2.7) * 0.6 + Math.cos(t * 4.3) * 0.4) *
         (this.highDisturbance ? (isUAV ? 7.5 : 4.2) : isUAV ? 1.4 : 0.6);
@@ -630,6 +831,18 @@ export class TelemetryEngine {
       Math.max(0, targetSpeed + gustOsc * (this.highDisturbance ? 1.4 : 0.25)),
       dt * 3.0
     );
+
+    // Integrate local spatial coordinates inside geofence
+    const yawRad = (this.yaw * Math.PI) / 180;
+    const moveScale = isUAV ? 0.65 : 1.15;
+    this.posX += Math.sin(yawRad) * this.groundSpeed * moveScale * dt;
+    this.posZ += Math.cos(yawRad) * this.groundSpeed * moveScale * dt;
+    const rFromOrigin = Math.hypot(this.posX, this.posZ);
+    if (rFromOrigin > this.geofenceRadiusM - 4) {
+      const pull = (this.geofenceRadiusM - 4) / rFromOrigin;
+      this.posX *= pull;
+      this.posZ *= pull;
+    }
 
     // 3. Thrust Limit Cap from Battery Voltage Sag
     const targetThrustCap = clamp(100 - fBat * 42, 56, 100);
@@ -812,7 +1025,7 @@ export class TelemetryEngine {
     }
 
     const warnings: TelemetryWarning[] = [];
-    if (this.voltage < 20.8 || fBat >= 0.72) {
+    if (this.voltage < this.limits.critVoltRth || fBat >= 0.72) {
       warnings.push({
         id: 'BAT_CRIT',
         level: 'CRIT',
@@ -844,7 +1057,7 @@ export class TelemetryEngine {
       });
     }
 
-    if (fImu >= 0.78 || this.imuInnovation > 11) {
+    if (fImu >= 0.78 || this.imuInnovation > this.limits.ekfGateDeg) {
       warnings.push({
         id: 'IMU_CRIT',
         level: 'CRIT',
@@ -895,8 +1108,9 @@ export class TelemetryEngine {
     }
     this.activeWarningIds = nextWarningIds;
 
+    const shouldSample10Hz = this.missionElapsedSec - this.lastChartSampleSec >= 0.1;
     // 9. Sample rolling chart history at 10Hz
-    if (this.missionElapsedSec - this.lastChartSampleSec >= 0.1) {
+    if (shouldSample10Hz) {
       this.lastChartSampleSec = this.missionElapsedSec;
       this.chartHistory.push({
         t: this.missionElapsedSec,
@@ -967,7 +1181,7 @@ export class TelemetryEngine {
 
     const causalChain = this.buildCausalChain(fBat, fNav, fImu, fPkt, isUAV, isFailsafe, isHold);
 
-    return {
+    const snapshot: TelemetrySnapshot = {
       timestampMs: Date.now(),
       missionElapsedSec: this.missionElapsedSec,
       vehicleMode: this.vehicleMode,
@@ -978,6 +1192,18 @@ export class TelemetryEngine {
       cascadeStageLabel: this.cascadeStageLabel,
       activeFaultCount,
       causalChain,
+      position: {
+        x: this.posX,
+        z: this.posZ,
+      },
+      waypoints: this.waypoints,
+      activeWaypointIdx: this.activeWaypointIdx,
+      geofenceRadiusM: this.geofenceRadiusM,
+      obstacle: {
+        ...this.obstacle,
+        avoidanceArc: [...this.obstacle.avoidanceArc],
+      },
+      limits: { ...this.limits },
       attitude: {
         roll: this.roll,
         pitch: this.pitch,
@@ -1029,6 +1255,18 @@ export class TelemetryEngine {
       pressureKpa,
       pressureLabel,
     };
+
+    if (shouldSample10Hz) {
+      this.blackboxFrames.push({
+        t: this.missionElapsedSec,
+        snapshot,
+      });
+      if (this.blackboxFrames.length > this.maxBlackboxFrames) {
+        this.blackboxFrames.shift();
+      }
+    }
+
+    return snapshot;
   }
 
   private buildCausalChain(
